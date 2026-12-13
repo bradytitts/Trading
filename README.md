@@ -1,0 +1,139 @@
+# AI Trading Lab
+
+An autonomous, multi-agent stock-trading platform. AI agents research stocks, build and backtest strategies, pick trades, place orders through **Alpaca**, manage exits, and grade their own results. A **deterministic risk engine** that the AI cannot change checks every order.
+
+- **Paper mode**: simulated money in your Alpaca paper account. Fully autonomous.
+- **Live mode**: real money. **Locked by default.** It needs a server switch, account verification, risk-limit sign-off and a typed confirmation.
+
+> ⚠️ This is software, not financial advice. Automated trading can lose money, including more than expected when prices gap past stop orders. Backtests do not predict future results. Run paper mode for weeks before you consider live mode, and only use money you can afford to lose.
+
+---
+
+## What it costs
+
+| Service | Needed for | Cost |
+|---|---|---|
+| **Alpaca** (alpaca.markets) | Brokerage, paper trading, market data | Free. Paper trading needs no deposit. Free data = IEX real-time quotes plus ≥15-min-delayed consolidated history. Optional "Algo Trader Plus" adds full real-time SIP data (paid). |
+| **OpenAI** (platform.openai.com) | AI reasoning for the Research, Strategy, Critic, Portfolio and Performance agents | Pay-as-you-go. The default `gpt-4o-mini` model typically costs cents to a few dollars a month at the default limit of 12 calls per cycle. Set a monthly spending cap in OpenAI Billing. **Optional**: without it, agents fall back to rule-based logic, clearly labelled "rules". |
+| **Hosting** (e.g. Railway) | Keeps the agents running 24/7 so you can use them from your iPhone | About $5/month on Railway's Hobby plan, including a storage volume for the database. |
+
+---
+
+## Setup (about 20 minutes, no coding)
+
+### 1. Get Alpaca paper keys (free)
+1. Sign up at **https://app.alpaca.markets**.
+2. Use the account switcher in the top-left corner to choose **Paper Trading**.
+3. On the Home page find **API Keys** and select **Generate New Keys**.
+4. Copy the **Key ID** (starts with `PK`) and the **Secret Key**. The secret is shown only once, so paste both into your Notes app for now.
+5. (Recommended) To simulate with $10,000: in the paper account menu choose **Reset Account** and enter `10000`.
+
+### 2. Get an OpenAI key (optional, paid)
+1. Go to **https://platform.openai.com/api-keys** and select **Create new secret key**.
+2. Under **Billing**, add a small credit (for example $5) and set a monthly usage limit.
+
+### 3. Put the app online with Railway
+1. Create an account at **https://railway.com** and connect your GitHub account.
+2. Select **New Project → Deploy from GitHub repo** and pick this repository. Railway finds the `Dockerfile` automatically.
+3. In the service, open **Settings → Volumes → Add Volume** and set the mount path to `/data`. Your trading records live here; without a volume they are erased on every redeploy.
+4. Open **Variables** and add the following (these are where your keys live, securely on the server, never on your phone):
+
+   | Variable | Value |
+   |---|---|
+   | `APP_PASSWORD` | A long password you will type to log in (10+ characters) |
+   | `SESSION_SECRET` | Any long random text (mash the keyboard for 40+ characters) |
+   | `ALPACA_PAPER_KEY_ID` | Your paper Key ID (`PK...`) |
+   | `ALPACA_PAPER_SECRET_KEY` | Your paper Secret Key |
+   | `OPENAI_API_KEY` | Your OpenAI key (optional) |
+   | `DATA_DIR` | `/data` |
+
+5. Under **Settings → Networking**, select **Generate Domain**. That gives you your app's web address.
+
+### 4. Open it on your iPhone
+1. Open the address in **Safari** and log in with your `APP_PASSWORD`.
+2. Tap **Share → Add to Home Screen** so it opens like an app.
+3. Go to **Settings** (≡ menu or *More*) and tap **Test Alpaca connection**. All checks should be green.
+
+### 5. Start paper trading
+1. On the **Dashboard**, make sure the top switch says **PAPER**, then tap **Turn on** next to Autopilot.
+2. Tap **Run strategy lab** (on the AI Agents page) to start strategy research immediately. Otherwise it runs automatically.
+3. Watch the **AI Agents** page. Every agent's real decisions are logged there.
+
+**What to expect:** the system trades only when (a) a strategy has passed out-of-sample backtesting, (b) that strategy signals, (c) the Critic approves, and (d) every risk check passes. Many days it will correctly do nothing. If no strategy qualifies, it will not trade at all. That is the safety design working.
+
+---
+
+## Live mode (real money): only after a long paper trial
+
+1. In Alpaca, switch to your **live** account (funded), generate **live** keys (start with `AK`).
+2. In Railway Variables add `ALPACA_LIVE_KEY_ID`, `ALPACA_LIVE_SECRET_KEY`, and `ALLOW_LIVE_TRADING=true`.
+3. In the app, switch the top toggle to **LIVE** (the screen turns red). Then go to **Settings → Live trading activation**:
+   1. **Verify live account.** The app checks the keys belong to a real, active, unblocked account (not paper).
+   2. **Review live risk limits** and accept them with your password. Live limits are separate from paper limits.
+   3. **Enable live trading** by typing `ENABLE LIVE TRADING` and your password.
+4. On the Dashboard (LIVE), turn on Autopilot (password required).
+
+Live orders are blocked again automatically if you change live risk limits, swap live keys, remove `ALLOW_LIVE_TRADING`, or press **Disable live trading**. To switch everything off instantly, set `ALLOW_LIVE_TRADING=false` in Railway.
+
+---
+
+## Safety controls
+
+**Default risk limits** (per mode; change them on the Risk page with your password, within hard bounds):
+
+| Limit | Default |
+|---|---|
+| Max per position | 5% of equity |
+| Max total exposure | 50% of equity |
+| Daily loss halt | 1% (new orders stop for the rest of the day) |
+| Max drawdown halt | 5% from peak (new orders stop until you review and reset) |
+| Max risk per trade | 0.5% of equity if the stop is hit |
+| Max open positions / entries per day | 10 / 6 |
+| Minimum price / liquidity | $5 / $20M average daily traded value |
+| Margin, leverage, short selling, options, leveraged ETFs | **Never** |
+
+- **■ STOP** (top of every screen) immediately blocks new orders, turns autopilot off and cancels open buy orders. It does **not** sell your positions or remove their protective stops.
+- **Sell all positions** (Risk page) is a separate action. It needs your password and the typed phrase `SELL EVERYTHING`.
+- Every entry is a bracket order with a broker-side **stop-loss** and **take-profit**, so positions stay protected even if the server is down.
+- AI agents can only propose. Sizing, risk checks, limits and live activation are deterministic code that no agent can call.
+
+---
+
+## How it works
+
+| Agent | Job | AI? |
+|---|---|---|
+| Scout | Scans ~90 large caps plus Alpaca's most-active stocks; filters by price, liquidity and history; ranks them and measures the market regime | Deterministic |
+| Research | Studies technicals, trend, volume and recent news for signalled stocks | OpenAI (rules fallback) |
+| Strategy | Proposes rule sets from 4 templates within fixed parameter ranges | OpenAI (random-variant fallback) |
+| Backtesting | Tests on ~4 years of daily data for 30 stocks with slippage and fees; last 30% held out as out-of-sample | Deterministic |
+| Critic | Rejects weak trades and overfit strategies; can only reduce position size | OpenAI plus hard rules |
+| Portfolio Manager | Sizing, time stops, moving stops to breakeven, re-reviewing positions | Deterministic plus optional AI exit review |
+| Risk Manager | 20+ checks on every order | Deterministic only |
+| Execution | Idempotent orders, duplicate prevention, broker reconciliation | Deterministic |
+| Performance | Live stats per strategy; retires deteriorating strategies; daily report | Deterministic plus AI summary |
+
+**Reliability:** deterministic client order IDs plus a unique database constraint prevent duplicate orders. After a network error the app looks the order up instead of resending it. Each cycle reconciles local records against Alpaca. Interrupted cycles are flagged on restart. Paper and live use separate credentials, endpoints, database rows and settings, and each cycle checks that the account number matches the mode.
+
+**Data honesty:** prices, balances, fills and P&L always come from Alpaca. Missing data is shown as "—" or "unavailable", never estimated. Company fundamentals and earnings dates are **not** available from Alpaca and are not analyzed. The app says so in each research note.
+
+---
+
+## Development
+
+```bash
+npm install
+cp .env.example .env      # fill in keys (paper only!)
+npm run dev               # API on :8080, web UI on :5173
+npm test                  # risk, mode separation, live lock, duplicates, emergency stop, reconciliation, end-to-end cycle
+npm run build && npm start
+```
+
+Tech: React + TypeScript (Vite), Node/Express + TypeScript, SQLite (better-sqlite3), Alpaca REST API, OpenAI Chat Completions API.
+
+## Known limitations
+- Long-only swing trading on daily bars; no intraday strategies.
+- The free IEX feed covers only part of US volume; real-time prices can differ slightly from the consolidated market.
+- Backtests use today's list of large companies (survivorship bias) and assume fills at the next open plus slippage.
+- A single server instance is assumed (don't run two copies against the same account).
+- Fractional positions opened outside the app can't be liquidated in-app; close them in the Alpaca app.

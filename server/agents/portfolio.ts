@@ -1,0 +1,124 @@
+import { getDb } from '../db.js';
+import { askJson, type AiBudget } from '../ai/openai.js';
+import type { Position } from '../broker/types.js';
+import type { ModeContext } from '../engine/context.js';
+import { evaluateOrder, type RiskState } from '../engine/riskEngine.js';
+import { getLimits } from '../engine/state.js';
+import { tradesByStatus, updateTrade, type TradeRow } from '../engine/trades.js';
+import { post } from './bus.js';
+import { cancelSellOrdersFor, OPEN_LIKE, submitTracked, upsertBrokerOrder, type OrderRow } from './execution.js';
+import { logRisk } from './riskAgent.js';
+
+export function businessDaysSince(iso: string, to = new Date()): number {
+  const d = new Date(iso);
+  let n = 0;
+  const cur = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  const end = new Date(Date.UTC(to.getUTCFullYear(), to.getUTCMonth(), to.getUTCDate()));
+  while (cur < end) {
+    cur.setUTCDate(cur.getUTCDate() + 1);
+    const wd = cur.getUTCDay();
+    if (wd !== 0 && wd !== 6) n++;
+  }
+  return n;
+}
+
+const round2 = (x: number) => Math.round(x * 100) / 100;
+
+/** Close a trade: cancel its protective orders, then sell the held quantity at market. */
+export async function exitTrade(ctx: ModeContext, cycleId: string | null, t: TradeRow, reason: string, riskState: RiskState, purpose: 'exit' | 'liquidation' = 'exit') {
+  const mode = ctx.mode;
+  const pending = (getDb().prepare("SELECT * FROM orders WHERE mode = ? AND trade_id = ? AND purpose IN ('exit','liquidation')").all(mode, t.id) as OrderRow[]).filter((r) => OPEN_LIKE(r.status));
+  if (pending.length) {
+    post(mode, cycleId, 'portfolio', 'observation', `${t.symbol}: exit already in progress (${pending[0].status})`, {}, { symbol: t.symbol });
+    return { ok: false, error: 'exit already pending' };
+  }
+  const pos = riskState.positions.find((p) => p.symbol === t.symbol);
+  if (!pos) return { ok: false, error: 'no broker position' };
+  const qty = Math.min(t.qty, pos.qty);
+  const decision = evaluateOrder({ mode, symbol: t.symbol, side: 'sell', qty, price: pos.currentPrice, purpose }, riskState, getLimits(mode));
+  logRisk(mode, cycleId, t.symbol, decision, 'exit');
+  if (!decision.approved) return { ok: false, error: decision.violations.join('; ') };
+  const cleared = await cancelSellOrdersFor(ctx, t.symbol);
+  if (!cleared) {
+    post(mode, cycleId, 'portfolio', 'warning', `${t.symbol}: could not clear protective orders before exit; will retry next cycle`, {}, { symbol: t.symbol });
+    return { ok: false, error: 'protective orders not cancelled yet' };
+  }
+  const prior = (getDb().prepare("SELECT COUNT(*) n FROM orders WHERE mode = ? AND trade_id = ? AND purpose IN ('exit','liquidation')").get(mode, t.id) as { n: number }).n;
+  updateTrade(mode, t.id, { status: 'closing', exit_reason: reason });
+  const r = await submitTracked(ctx, cycleId, { symbol: t.symbol, side: 'sell', qty, type: 'market', timeInForce: 'day' }, { purpose, tradeId: t.id, key: `${t.id}:exit:${prior}` });
+  if (r.status === 'rejected') updateTrade(mode, t.id, { status: 'open', exit_reason: null });
+  post(mode, cycleId, 'portfolio', 'decision', `Exit ${t.symbol} (${qty} sh): ${reason} → ${r.status}`, { tradeId: t.id }, { symbol: t.symbol });
+  return { ok: r.status === 'submitted', error: r.status === 'rejected' ? r.error : null };
+}
+
+/** Portfolio Manager: re-evaluates every open position each monitoring cycle. */
+export async function reviewPositions(ctx: ModeContext, cycleId: string, riskState: RiskState, opts: { aiReview: boolean; budget: AiBudget; marketOpen: boolean }) {
+  const mode = ctx.mode;
+  const open = tradesByStatus(mode, ['open']);
+  if (!open.length) return { reviewed: 0, exits: 0 };
+  const brokerOpen = (await ctx.broker.getOrders('open')).flatMap((o) => [o, ...o.legs]).filter((o) => OPEN_LIKE(o.status));
+  let exits = 0;
+  for (const t of open) {
+    const pos: Position | undefined = riskState.positions.find((p) => p.symbol === t.symbol);
+    if (!pos || t.entry_price === null) continue;
+    const held = t.entry_at ? businessDaysSince(t.entry_at) : 0;
+    const R = t.initial_stop !== null ? t.entry_price - t.initial_stop : null;
+    const sells = brokerOpen.filter((o) => o.symbol === t.symbol && o.side === 'sell');
+    const stopOrder = sells.find((o) => o.type === 'stop' || o.type === 'stop_limit');
+
+    if (!opts.marketOpen) continue; // exits and stop changes only while the market is open
+
+    if (t.max_hold_days && held >= t.max_hold_days) {
+      const r = await exitTrade(ctx, cycleId, t, `time stop: held ${held} trading days (max ${t.max_hold_days})`, riskState);
+      if (r.ok) exits++;
+      continue;
+    }
+    if (!stopOrder) {
+      if (t.stop_price !== null && pos.currentPrice > t.stop_price) {
+        const prior = (getDb().prepare("SELECT COUNT(*) n FROM orders WHERE mode = ? AND trade_id = ? AND purpose = 'protective_stop'").get(mode, t.id) as { n: number }).n;
+        post(mode, cycleId, 'portfolio', 'warning', `${t.symbol}: no protective stop found at broker; placing a stop-loss order at $${t.stop_price.toFixed(2)}`, {}, { symbol: t.symbol });
+        await submitTracked(ctx, cycleId, { symbol: t.symbol, side: 'sell', qty: Math.min(t.qty, pos.qty), type: 'stop', stopPrice: round2(t.stop_price), timeInForce: 'gtc' }, { purpose: 'protective_stop', tradeId: t.id, key: `${t.id}:stop:${prior}` });
+      } else {
+        const r = await exitTrade(ctx, cycleId, t, 'price at/below stop and no protective order at broker', riskState);
+        if (r.ok) exits++;
+      }
+      continue;
+    }
+    // Move stop to breakeven once the trade is up 1R. Stops only ever move UP.
+    if (R && R > 0 && pos.currentPrice >= t.entry_price + R && stopOrder.stopPrice !== null && stopOrder.stopPrice < t.entry_price) {
+      const newStop = round2(t.entry_price);
+      if (newStop < pos.currentPrice) {
+        try {
+          const rep = await ctx.broker.replaceStop(stopOrder.id, newStop);
+          upsertBrokerOrder(mode, rep, { purpose: 'bracket_leg', tradeId: t.id, leg: 'stop_loss' });
+          updateTrade(mode, t.id, { stop_price: newStop });
+          post(mode, cycleId, 'portfolio', 'action', `${t.symbol}: up 1R; raised stop to breakeven $${newStop.toFixed(2)}`, {}, { symbol: t.symbol });
+        } catch (e) {
+          post(mode, cycleId, 'portfolio', 'error', `${t.symbol}: failed to raise stop: ${(e as Error).message}`, {}, { symbol: t.symbol });
+        }
+      }
+    }
+    if (opts.aiReview) {
+      let news: { headline: string; createdAt: string }[] = [];
+      try {
+        news = (await ctx.data.getNews([t.symbol], 6)).map((n) => ({ headline: n.headline, createdAt: n.createdAt }));
+      } catch {
+        /* news optional */
+      }
+      const ai = await askJson<{ action: 'hold' | 'exit'; confidence: number; reason: string }>(
+        'You are the Portfolio Manager reviewing an open long swing position that already has a broker-side stop and target. Recommend "exit" only for a clear, material reason found in the data (e.g. thesis-breaking news). Output {"action":"hold"|"exit","confidence":0..1,"reason":string}.',
+        JSON.stringify({ symbol: t.symbol, entry: t.entry_price, current: pos.currentPrice, unrealizedPct: pos.unrealizedPlpc * 100, stop: t.stop_price, target: t.target_price, daysHeld: held, originalReasoning: t.reasoning, recentNews: news }),
+        opts.budget,
+      );
+      if (ai.ok && ai.data) {
+        const conf = Number(ai.data.confidence) || 0;
+        post(mode, cycleId, 'portfolio', 'observation', `${t.symbol}: review → ${ai.data.action} (${(conf * 100).toFixed(0)}%): ${ai.data.reason}`, ai.data, { symbol: t.symbol, aiUsed: true });
+        if (ai.data.action === 'exit' && conf >= 0.75) {
+          const r = await exitTrade(ctx, cycleId, t, `portfolio review: ${String(ai.data.reason).slice(0, 200)}`, riskState);
+          if (r.ok) exits++;
+        }
+      }
+    }
+  }
+  return { reviewed: open.length, exits };
+}
