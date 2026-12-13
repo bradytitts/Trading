@@ -115,7 +115,8 @@ class Producer:
         # 2. render, review, re-cut
         shoot = Shoot(series=series, cache_dir=self.cfg.data_dir / "wan_cache",
                       client=self.wan_factory if wan_on else None, lines=[sc.narration for sc in script.scenes],
-                      mode=self.cfg.wan_mode, parallel=self.cfg.wan_parallel)
+                      mode=self.cfg.wan_mode, parallel=self.cfg.wan_parallel,
+                      video_lines=int(app.get("video_lines") or 0))
         transition = s.transition_seconds if s.transition != "none" else 0.0
         rounds = max(0, int(app["qa_rounds"]))
         result, report = None, None
@@ -142,8 +143,10 @@ class Producer:
             self.store.set_production(pid, qa=report)
             self.store.log(pid, f"Edit review round {round_no + 1}: {report['score']}/100, "
                                 f"{len(report['regenerate'])} shot(s) to redo")
+            # moving stills are slow by design: only redo them when the editor named a real problem
             fixable = {int(k): v for k, v in report["regenerate"].items()
-                       if shoot.scenes.get(int(k), {}).get("source") == "wan"}
+                       if shoot.scenes.get(int(k), {}).get("source") == "wan"
+                       and (shoot.scenes[int(k)].get("kind") != "still" or v)}
             if not fixable or round_no == rounds:
                 break
             for i, better in fixable.items():

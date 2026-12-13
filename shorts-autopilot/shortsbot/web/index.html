@@ -152,6 +152,7 @@
       <div class="toggle"><span>Humanize the script (second AI)</span><input type="checkbox" data-set="humanize"></div>
       <div class="toggle"><span>Custom thumbnails</span><input type="checkbox" data-set="thumbnails"></div>
       <label>Edit review rounds (re-cut bad shots)</label><input type="number" min="0" max="3" data-set="qa_rounds">
+      <label>Lines that get real video <span class="muted">(0 = every line; e.g. 2 = video for the hook, moving pictures after — much cheaper)</span></label><input type="number" min="0" max="20" data-set="video_lines">
     </div>
     <button class="btn" onclick="saveSettings()">Save settings</button>
   </section>
@@ -206,7 +207,7 @@ async function loadHome() {
     (L.stop_doing?.length ? `<b>Stop doing</b><ul class="tight">${L.stop_doing.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>` : '') +
     (L.best_post_hours?.length ? `<b>Best post times:</b> ${L.best_post_hours.map(esc).join(', ')}` : '') +
     `<div class="muted">${when(STATE.lessons.created_at)}</div>` : '<span class="muted">The first review runs at the next analytics time.</span>';
-  $('#setup').innerHTML = STATE.setup.map(s => `<div class="item">${s.ok ? '<span class="pill ok">ready</span>' : '<span class="pill bad">missing</span>'} <b>${esc(s.name)}</b>${s.ok ? '' : `<div class="muted">${esc(s.how)}</div>`}</div>`).join('');
+  $('#setup').innerHTML = STATE.setup.map(s => `<div class="item">${s.ok ? '<span class="pill ok">ready</span>' : '<span class="pill bad">missing</span>'} <b>${esc(s.name)}</b>${s.connect ? ` <a class="pill ${s.ok?'':'bad'}" href="${s.connect}">${s.ok ? 'Reconnect' : 'Connect YouTube'}</a>` : ''}${s.ok ? '' : `<div class="muted">${esc(s.how)}</div>`}</div>`).join('');
 }
 
 async function addIdea(now) {

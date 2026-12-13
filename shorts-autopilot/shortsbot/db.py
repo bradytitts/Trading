@@ -103,6 +103,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "humanize": True,
     "cut_weak_lines": True,
     "thumbnails": True,
+    "video_lines": 0,            # how many lines get a real video clip (0 = all); the rest get a moving picture
     "research_queries": [
         "animated story shorts", "animation shorts funny", "3d animated shorts",
         "animated horror story shorts", "what if animation shorts", "anime shorts story",

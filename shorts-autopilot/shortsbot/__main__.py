@@ -38,7 +38,8 @@ def main(argv: list[str] | None = None) -> int:
         import uvicorn
 
         from .app import create_app
-        uvicorn.run(create_app(cfg), host=os.getenv("HOST", "0.0.0.0"), port=int(os.getenv("PORT", "8080")))
+        uvicorn.run(create_app(cfg), host=os.getenv("HOST", "0.0.0.0"), port=int(os.getenv("PORT", "8080")),
+                    proxy_headers=True, forwarded_allow_ips="*")
         return 0
 
     if args.cmd == "auth":

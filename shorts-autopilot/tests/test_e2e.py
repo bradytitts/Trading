@@ -85,3 +85,31 @@ def test_password(tmp_path, store, cfg):
     assert c.get("/api/state").status_code == 401
     assert c.get("/api/state", auth=("admin", "pw")).status_code == 200
     assert c.get("/healthz").status_code == 200
+
+
+def test_cheaper_mix_video_only_for_hook(tmp_path, store, cfg):
+    wan, llm = FakeWan(), FakeLLM()
+    producer = Producer(cfg, store, wan_factory=lambda: wan, llm_factory=lambda s: llm,
+                        settings_fn=lambda: engine_settings(tmp_path))
+    store.update_settings({"qa_rounds": 0, "video_lines": 2, "thumbnails": False})
+    sid = store.add_series(**PRESETS["what-if"])
+    pid = producer.produce(store.add_idea("What if the Moon vanished?", sid), upload=False)
+    p = store.production(pid)
+    assert p["status"] == "ready", p["log"]
+    assert len([c for c in wan.calls if c[0] == "i2v"]) == 2          # hook lines only
+    assert len([c for c in wan.calls if c[0] == "t2i"]) == 2 + 3      # keyframes + 3 moving stills
+
+
+def test_youtube_connect_from_app(tmp_path, store, cfg, monkeypatch):
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "cid.apps.googleusercontent.com")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "sec")
+    monkeypatch.setenv("APP_URL", "https://myshorts.up.railway.app")
+    producer = Producer(cfg, store, settings_fn=lambda: engine_settings(tmp_path))
+    c = TestClient(create_app(cfg, store=store, producer=producer, start_scheduler=False))
+    r = c.get("/oauth/start", follow_redirects=False)
+    assert r.status_code == 307
+    loc = r.headers["location"]
+    assert loc.startswith("https://accounts.google.com/") and "access_type=offline" in loc
+    assert "redirect_uri=https%3A%2F%2Fmyshorts.up.railway.app%2Foauth%2Fcallback" in loc
+    assert "youtube.force-ssl" in loc
+    assert "expired" in c.get("/oauth/callback?state=bad&code=x").text

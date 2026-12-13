@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import hmac
+import html
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -12,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
 from . import __version__, ai
@@ -97,6 +98,29 @@ def create_app(cfg: AppConfig | None = None, *, store: Store | None = None, prod
     @app.get("/", response_class=HTMLResponse, dependencies=guard)
     def index() -> str:
         return (WEB / "index.html").read_text(encoding="utf-8")
+
+    # ------------------------------------------------------------------ YouTube sign-in from the phone
+    def redirect_uri(request: Request) -> str:
+        base = os.getenv("APP_URL", "").rstrip("/") or f"{request.url.scheme}://{request.url.netloc}"
+        return f"{base}/oauth/callback"
+
+    @app.get("/oauth/start", dependencies=guard)
+    def oauth_start(request: Request):
+        from . import oauth
+        if not oauth.configured():
+            raise HTTPException(400, "Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET first (see README).")
+        return RedirectResponse(oauth.start(redirect_uri(request)))
+
+    @app.get("/oauth/callback", response_class=HTMLResponse)
+    def oauth_callback(state: str = "", code: str = "", error: str = "") -> str:
+        from . import oauth
+        if error or not code:
+            return f"<p>YouTube was not connected ({html.escape(error or 'no code')}). <a href='/'>Back</a></p>"
+        try:
+            oauth.finish(state, code, Path(os.getenv("YT_TOKEN_FILE", str(cfg.data_dir / "token.json"))))
+        except Exception as e:
+            return f"<p>YouTube was not connected: {html.escape(str(e))}. <a href='/'>Back</a></p>"
+        return "<meta http-equiv='refresh' content='2;url=/'><p>YouTube connected. Taking you back…</p>"
 
     @app.get("/healthz")
     def healthz() -> dict:
@@ -291,8 +315,8 @@ def setup_checks(cfg: AppConfig) -> list[dict]:
          "how": "Set ANTHROPIC_API_KEY. Without it only the automatic frame checks run."},
         {"name": "Wan AI video", "ok": cfg.wan_enabled,
          "how": "Set WAN_API_KEY (Alibaba Cloud Model Studio). Without it videos use stock footage/AI images."},
-        {"name": "YouTube upload & comments", "ok": token.exists(),
-         "how": "Run `shortsbot auth` on your computer, then set YT_TOKEN_JSON_B64 on the server."},
+        {"name": "YouTube upload & comments", "ok": token.exists(), "connect": "/oauth/start",
+         "how": "Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET, then press Connect YouTube."},
         {"name": "Research (YouTube search)", "ok": bool(cfg.youtube_api_key) or token.exists(),
          "how": "Set YOUTUBE_API_KEY (free, Google Cloud console)."},
         {"name": "App password", "ok": bool(cfg.app_password), "how": "Set APP_PASSWORD so only you can open the app."},

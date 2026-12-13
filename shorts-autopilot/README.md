@@ -42,7 +42,46 @@ thumbnails, the frame-by-frame edit review, the scheduler and the web app.
 
 I can't create these accounts or keys for you. Each needs your sign-up, and Wan and Claude need a payment method.
 
-## Setup
+## Setup from an iPhone (no computer needed)
+
+Do everything in Safari. Keep the Notes app open to paste keys into as you go.
+
+1. **Railway (hosting).** railway.com → sign in with GitHub → **New Project → Deploy from GitHub repo** →
+   pick this repo. In the service's **Settings**: Source **Branch** = `claude/funny-faraday-nipute` (until it is
+   merged), **Root Directory** = `shorts-autopilot`. **Volumes → Add Volume** at `/data`.
+   **Networking → Generate Domain** and copy the address (e.g. `https://xyz.up.railway.app`).
+2. **Claude.** console.anthropic.com → add billing and a monthly limit → **API Keys → Create** → copy it.
+3. **Wan.** Alibaba Cloud → Model Studio (Singapore) → activate → **API Key → Create** → copy it.
+4. **Google / YouTube** (console.cloud.google.com, tap "Desktop site" in Safari's aA menu if pages are cramped):
+   - New project → **APIs & Services → Library**: enable *YouTube Data API v3* and *YouTube Analytics API*.
+   - **OAuth consent screen**: External, app name anything, your email, add yourself as a test user, then
+     **Publish app** (so the sign-in doesn't expire after 7 days; you'll click through an "unverified app"
+     warning once, that's normal for a private app).
+   - **Credentials → Create credentials → OAuth client ID → Web application**. Under *Authorized redirect
+     URIs* add `https://<your Railway address>/oauth/callback`. Copy the **Client ID** and **Client secret**.
+   - **Credentials → Create credentials → API key** → copy it.
+5. **Railway → Variables** (Raw Editor), paste, filling in your values:
+   ```
+   APP_PASSWORD=pick-a-strong-password
+   APP_URL=https://<your Railway address>
+   ANTHROPIC_API_KEY=...
+   LLM_PROVIDER=anthropic
+   WAN_API_KEY=...
+   YOUTUBE_API_KEY=...
+   GOOGLE_CLIENT_ID=...
+   GOOGLE_CLIENT_SECRET=...
+   CHANNEL_NAME=Your Channel
+   TIMEZONE=America/New_York
+   ```
+   (Everything else in `.env.example` has sensible defaults.) Railway redeploys by itself.
+6. Open your Railway address, log in as `admin` with your password. **Home → Setup → Connect YouTube**, sign in
+   with the channel's Google account and allow everything.
+7. Tip: in Safari tap **Share → Add to Home Screen**, so the app opens like a normal app.
+8. **Series** → create one from a preset → **Home** → type an idea → **Make it now**. Watch it in **Videos**.
+   To keep costs down, **Settings → Lines that get real video** = `2` (video for the hook, moving pictures after).
+   When you're happy: **Settings** → Upload on, Autopilot on, your post times.
+
+## Setup from a computer
 
 ### 1. Wan AI key
 1. Create an Alibaba Cloud account and open **Model Studio** (international / Singapore region).

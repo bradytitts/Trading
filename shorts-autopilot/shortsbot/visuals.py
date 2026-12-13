@@ -39,6 +39,7 @@ class Shoot:
     scenes: dict[int, dict] = field(default_factory=dict)            # what was used, per scene (filled in)
     mode: str = "i2v"
     parallel: int = 3
+    video_lines: int = 0          # only the first N lines get a video clip; later lines get a still with motion
 
     def get_client(self) -> WanClient | None:
         if callable(self.client) and not isinstance(self.client, WanClient):
@@ -151,6 +152,9 @@ class WanVisuals(Visuals):
         negative = negative_prompt(shoot)
         seed = int((shoot.series or {}).get("seed") or 0)
         variant = shoot.variants.get(idx, 0)
+        if shoot.video_lines and idx >= shoot.video_lines:
+            return self._still(shoot, client, idx, prompt, negative, seed + variant * 7919 if seed or variant else 0,
+                               variant, need)
         seconds = client.pick_duration(need)
         model = client.cfg.wan_i2v_model if shoot.mode == "i2v" else client.cfg.wan_t2v_model
         key = hashlib.sha1(json.dumps([model, shoot.mode, prompt, negative, seed, variant, seconds],
@@ -174,6 +178,21 @@ class WanVisuals(Visuals):
                              "raw": str(raw), "variant": variant}
         return MediaItem("wan", key, "video", path=fitted, width=info["width"], height=info["height"],
                          duration=info["duration"], query=prompt, extra={"start": 0.0})
+
+    def _still(self, shoot: Shoot, client, idx: int, prompt: str, negative: str, seed: int, variant: int,
+               need: float) -> MediaItem:
+        """A keyframe in the series style; the engine animates it with a slow zoom or pan (Ken Burns)."""
+        key = hashlib.sha1(json.dumps(["still", client.cfg.wan_t2i_model if hasattr(client.cfg, "wan_t2i_model")
+                                       else "", prompt, negative, seed, variant], sort_keys=True).encode()).hexdigest()[:16]
+        shoot.cache_dir.mkdir(parents=True, exist_ok=True)
+        img = shoot.cache_dir / f"{key}_still.png"
+        if not img.exists():
+            with (_wan_slots or threading.Semaphore(1)):
+                log.info("Scene %d: Wan picture (moving still)", idx + 1)
+                client.text_to_image(prompt, img, negative=negative, seed=seed)
+        shoot.scenes[idx] = {"source": "wan", "kind": "still", "key": key, "prompt": prompt, "need": round(need, 3),
+                             "variant": variant}
+        return MediaItem("wan", key, "image", path=img, width=self.s.width, height=self.s.height, query=prompt)
 
     def forget(self, key: str) -> None:  # pragma: no cover - convenience for manual use
         shoot = _shoot()
