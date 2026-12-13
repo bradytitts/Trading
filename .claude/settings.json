@@ -5,9 +5,16 @@
         "source": "github",
         "repo": "bradautomates/claude-video"
       }
+    },
+    "ponytail": {
+      "source": {
+        "source": "github",
+        "repo": "DietrichGebert/ponytail"
+      }
     }
   },
   "enabledPlugins": {
-    "watch@claude-video": true
+    "watch@claude-video": true,
+    "ponytail@ponytail": true
   }
 }
