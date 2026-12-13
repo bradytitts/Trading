@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Shorts Autopilot</title>
+<style>
+  :root { --bg:#0f1115; --panel:#181b22; --line:#2a2f3a; --text:#e8eaf0; --muted:#9aa3b2; --accent:#ff4d4d;
+          --ok:#3ccf7a; --warn:#ffb020; --radius:12px; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); }
+  header { position:sticky; top:0; z-index:5; background:rgba(15,17,21,.95); backdrop-filter:blur(8px);
+           border-bottom:1px solid var(--line); padding:10px 14px; display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  header h1 { font-size:17px; margin:0; letter-spacing:.2px; }
+  header h1 span { color:var(--accent); }
+  nav { display:flex; gap:4px; overflow-x:auto; flex:1; }
+  nav button { background:none; border:0; color:var(--muted); padding:8px 10px; border-radius:8px; font:inherit; cursor:pointer; white-space:nowrap; }
+  nav button.on { background:var(--panel); color:var(--text); }
+  main { max-width:1000px; margin:0 auto; padding:16px 14px 80px; }
+  section { display:none; } section.on { display:block; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:var(--radius); padding:14px; margin-bottom:14px; }
+  .card h2 { font-size:15px; margin:0 0 10px; }
+  .grid { display:grid; gap:12px; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); }
+  .stat { background:var(--panel); border:1px solid var(--line); border-radius:var(--radius); padding:12px; }
+  .stat b { display:block; font-size:24px; } .stat small { color:var(--muted); }
+  label { display:block; font-size:13px; color:var(--muted); margin:10px 0 4px; }
+  input, select, textarea { width:100%; background:#0c0e12; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:9px 10px; font:inherit; }
+  textarea { min-height:70px; resize:vertical; }
+  button.btn { background:var(--accent); color:#fff; border:0; border-radius:8px; padding:9px 14px; font:inherit; font-weight:600; cursor:pointer; }
+  button.ghost { background:none; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:7px 11px; font:inherit; cursor:pointer; }
+  button:disabled { opacity:.5; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .row > * { flex:0 0 auto; }
+  .list .item { border-top:1px solid var(--line); padding:10px 0; }
+  .list .item:first-child { border-top:0; }
+  .muted { color:var(--muted); } .small { font-size:13px; }
+  .pill { display:inline-block; font-size:12px; padding:2px 8px; border-radius:99px; border:1px solid var(--line); color:var(--muted); }
+  .pill.ok { color:var(--ok); border-color:rgba(60,207,122,.4); } .pill.bad { color:var(--accent); border-color:rgba(255,77,77,.4); }
+  .pill.warn { color:var(--warn); border-color:rgba(255,176,32,.4); }
+  .videos { display:grid; gap:12px; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); }
+  .video { background:var(--panel); border:1px solid var(--line); border-radius:var(--radius); overflow:hidden; cursor:pointer; }
+  .video img { width:100%; aspect-ratio:9/16; object-fit:cover; display:block; background:#000; }
+  .video .meta { padding:10px; } .video .meta b { display:block; font-size:14px; }
+  dialog { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:var(--radius); width:min(720px,96vw); padding:16px; }
+  dialog::backdrop { background:rgba(0,0,0,.6); }
+  dialog video { width:100%; max-height:70vh; background:#000; border-radius:8px; }
+  pre { white-space:pre-wrap; background:#0c0e12; border:1px solid var(--line); border-radius:8px; padding:10px; font-size:12px; max-height:260px; overflow:auto; }
+  .toggle { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 0; border-top:1px solid var(--line); }
+  .toggle:first-of-type { border-top:0; }
+  .toggle input { width:auto; transform:scale(1.3); }
+  ul.tight { margin:6px 0; padding-left:18px; } ul.tight li { margin:2px 0; }
+  #toast { position:fixed; bottom:16px; left:50%; transform:translateX(-50%); background:#000; border:1px solid var(--line); padding:10px 14px; border-radius:10px; display:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Shorts <span>Autopilot</span></h1>
+  <nav id="tabs">
+    <button data-tab="home" class="on">Home</button>
+    <button data-tab="ideas">Ideas</button>
+    <button data-tab="series">Series</button>
+    <button data-tab="videos">Videos</button>
+    <button data-tab="research">Research</button>
+    <button data-tab="comments">Comments</button>
+    <button data-tab="settings">Settings</button>
+  </nav>
+</header>
+<main>
+  <!-- HOME -->
+  <section id="home" class="on">
+    <div class="card">
+      <h2>New video idea</h2>
+      <textarea id="quickIdea" placeholder="e.g. Pip finds a door in the bakery that only opens at midnight"></textarea>
+      <label>Series (keeps the same look every time)</label>
+      <select id="quickSeries"></select>
+      <div class="row" style="margin-top:10px">
+        <button class="btn" onclick="addIdea(true)">Make it now</button>
+        <button class="ghost" onclick="addIdea(false)">Add to queue</button>
+      </div>
+    </div>
+    <div class="grid" id="stats"></div>
+    <div class="card" style="margin-top:14px"><h2>Working on</h2><div id="job" class="small"></div></div>
+    <div class="card"><h2>Coming up</h2><div id="upcoming" class="list small"></div></div>
+    <div class="card"><h2>Latest lessons from your numbers</h2><div id="lessonsBox" class="small"></div>
+      <div class="row" style="margin-top:8px"><button class="ghost" onclick="post('/api/learn/run').then(()=>toast('Review queued'))">Review now</button></div></div>
+    <div class="card"><h2>Setup</h2><div id="setup" class="list small"></div></div>
+  </section>
+
+  <!-- IDEAS -->
+  <section id="ideas">
+    <div class="card">
+      <h2>Let the AI come up with ideas</h2>
+      <div class="row"><select id="genSeries" style="width:auto;min-width:220px"></select>
+        <input id="genCount" type="number" value="5" min="1" max="20" style="width:80px">
+        <button class="btn" onclick="generate()">Generate</button></div>
+    </div>
+    <div class="card"><h2>Waiting for your OK <span class="muted small">(from research and comments)</span></h2><div id="ideasSuggested" class="list"></div></div>
+    <div class="card"><h2>Queue</h2><div id="ideasPending" class="list"></div></div>
+    <div class="card"><h2>History</h2><div id="ideasDone" class="list"></div></div>
+  </section>
+
+  <!-- SERIES -->
+  <section id="series">
+    <div class="card">
+      <h2>Series = a locked style</h2>
+      <p class="small muted">Every idea you send to a series gets the same format, art style, characters, voice and caption look, so your videos look like one show. Start from a preset (built from what is getting views in animated Shorts), then edit anything.</p>
+      <div class="row"><select id="presetPick" style="width:auto;min-width:240px"></select><button class="btn" onclick="newSeries()">Create series</button></div>
+    </div>
+    <div id="seriesList"></div>
+  </section>
+
+  <!-- VIDEOS -->
+  <section id="videos"><div class="videos" id="videoGrid"></div></section>
+
+  <!-- RESEARCH -->
+  <section id="research">
+    <div class="card"><div class="row"><button class="btn" onclick="post('/api/research/run').then(()=>toast('Research queued'))">Run research now</button>
+      <span class="small muted">Runs every day at the research time. Uses about 900 of your 10,000 daily YouTube API units.</span></div></div>
+    <div id="researchBox"></div>
+  </section>
+
+  <!-- COMMENTS -->
+  <section id="comments">
+    <div class="card"><div class="row"><button class="btn" onclick="post('/api/comments/sync').then(()=>toast('Checking comments'))">Check comments now</button>
+      <span class="small muted">Checked automatically at the analytics times.</span></div></div>
+    <div class="card"><h2>Needs a reply</h2><div id="commentsNew" class="list"></div></div>
+    <div class="card"><h2>Done</h2><div id="commentsDone" class="list small"></div></div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section id="settings">
+    <div class="card">
+      <h2>Posting</h2>
+      <div class="toggle"><span>Autopilot <span class="muted small">— make and schedule videos by itself</span></span><input type="checkbox" data-set="autopilot"></div>
+      <div class="toggle"><span>Upload to YouTube <span class="muted small">— off = videos wait in Videos for you to post</span></span><input type="checkbox" data-set="upload"></div>
+      <label>Post times (one video each, HH:MM, comma separated)</label><input data-set="post_times" placeholder="12:00, 17:00, 20:00">
+      <label>Time zone</label><input data-set="timezone" placeholder="America/New_York">
+      <label>Privacy when posted</label><select data-set="privacy"><option>public</option><option>unlisted</option><option>private</option></select>
+    </div>
+    <div class="card">
+      <h2>Learning</h2>
+      <label>Analytics and comment check times</label><input data-set="analytics_times" placeholder="09:00, 21:00">
+      <label>Daily research time</label><input data-set="research_time" placeholder="06:00">
+      <label>Research searches</label><textarea data-set="research_queries"></textarea>
+      <div class="toggle"><span>Invent ideas when the queue is empty</span><input type="checkbox" data-set="auto_ideas"></div>
+      <div class="toggle"><span>Ask me before using research/comment ideas</span><input type="checkbox" data-set="approve_ideas"></div>
+      <div class="toggle"><span>Auto-reply to questions and praise</span><input type="checkbox" data-set="auto_reply"></div>
+    </div>
+    <div class="card">
+      <h2>Editing</h2>
+      <div class="toggle"><span>Cut weak lines</span><input type="checkbox" data-set="cut_weak_lines"></div>
+      <div class="toggle"><span>Humanize the script (second AI)</span><input type="checkbox" data-set="humanize"></div>
+      <div class="toggle"><span>Custom thumbnails</span><input type="checkbox" data-set="thumbnails"></div>
+      <label>Edit review rounds (re-cut bad shots)</label><input type="number" min="0" max="3" data-set="qa_rounds">
+    </div>
+    <button class="btn" onclick="saveSettings()">Save settings</button>
+  </section>
+</main>
+
+<dialog id="dlg"><div id="dlgBody"></div><div class="row" style="margin-top:12px"><button class="ghost" onclick="dlg.close()">Close</button></div></dialog>
+<div id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let SERIES = [], STATE = {};
+async function api(path, opts={}) {
+  const r = await fetch(path, {headers:{'Content-Type':'application/json'}, ...opts});
+  if (!r.ok) { const t = await r.text(); toast(t.slice(0,160)); throw new Error(t); }
+  return r.json();
+}
+const post = (p, body) => api(p, {method:'POST', body: JSON.stringify(body || {})});
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(t._h); t._h = setTimeout(() => t.style.display='none', 2600); }
+function when(iso) { if (!iso) return ''; const d = new Date(iso); return d.toLocaleString([], {weekday:'short', month:'short', day:'numeric', hour:'numeric', minute:'2-digit'}); }
+const seriesName = id => (SERIES.find(s => s.id === id) || {}).name || 'No series';
+const pillFor = st => `<span class="pill ${({published:'ok',scheduled:'ok',ready:'warn',failed:'bad'})[st]||''}">${esc(st)}</span>`;
+
+document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('#tabs button').forEach(x => x.classList.toggle('on', x === b));
+  document.querySelectorAll('main section').forEach(s => s.classList.toggle('on', s.id === b.dataset.tab));
+  load(b.dataset.tab);
+});
+
+async function loadSeries() {
+  SERIES = await api('/api/series');
+  const opts = '<option value="">No series</option>' + SERIES.filter(s=>s.active).map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
+  $('#quickSeries').innerHTML = opts;
+  $('#genSeries').innerHTML = SERIES.filter(s=>s.active).map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
+}
+
+async function loadHome() {
+  STATE = await api('/api/state');
+  const c = STATE.counts || {};
+  $('#stats').innerHTML = [
+    ['Scheduled', c.scheduled||0], ['Published', c.published||0], ['Ready', c.ready||0],
+    ['Ideas queued', STATE.ideas_pending], ['Ideas to approve', STATE.ideas_suggested], ['New comments', STATE.comments_new],
+  ].map(([k,v]) => `<div class="stat"><b>${v}</b><small>${k}</small></div>`).join('');
+  const j = STATE.job;
+  $('#job').innerHTML = (j.current ? `Now: <b>${esc(j.current)}</b>` : 'Idle') + (j.queued ? ` · ${j.queued} waiting` : '') +
+    (j.last_error ? `<div class="pill bad" style="margin-top:6px">${esc(j.last_error)}</div>` : '') +
+    `<div class="muted" style="margin-top:6px">Autopilot ${STATE.settings.autopilot ? '<span class="pill ok">on</span>' : '<span class="pill">off</span>'} · Upload ${STATE.settings.upload ? '<span class="pill ok">on</span>' : '<span class="pill">off</span>'}</div>`;
+  $('#upcoming').innerHTML = (STATE.upcoming||[]).map(p => `<div class="item">${pillFor(p.status)} <b>${esc(p.title||'(writing)')}</b> <span class="muted">${p.publish_at ? when(p.publish_at) : 'not scheduled'}</span></div>`).join('') || '<span class="muted">Nothing scheduled yet.</span>';
+  const L = STATE.lessons && STATE.lessons.body;
+  $('#lessonsBox').innerHTML = L ? `<p>${esc(L.summary)}</p>` +
+    (L.keep_doing?.length ? `<b>Keep doing</b><ul class="tight">${L.keep_doing.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>` : '') +
+    (L.stop_doing?.length ? `<b>Stop doing</b><ul class="tight">${L.stop_doing.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>` : '') +
+    (L.best_post_hours?.length ? `<b>Best post times:</b> ${L.best_post_hours.map(esc).join(', ')}` : '') +
+    `<div class="muted">${when(STATE.lessons.created_at)}</div>` : '<span class="muted">The first review runs at the next analytics time.</span>';
+  $('#setup').innerHTML = STATE.setup.map(s => `<div class="item">${s.ok ? '<span class="pill ok">ready</span>' : '<span class="pill bad">missing</span>'} <b>${esc(s.name)}</b>${s.ok ? '' : `<div class="muted">${esc(s.how)}</div>`}</div>`).join('');
+}
+
+async function addIdea(now) {
+  const text = $('#quickIdea').value.trim(); if (!text) return toast('Type an idea first');
+  const sid = $('#quickSeries').value;
+  await post('/api/ideas', {text, series_id: sid ? Number(sid) : null, make_now: now});
+  $('#quickIdea').value = ''; toast(now ? 'Making it now' : 'Added to the queue'); loadHome();
+}
+
+async function loadIdeas() {
+  const all = await api('/api/ideas');
+  const row = i => `<div class="item"><div>${esc(i.text)}</div><div class="row small muted" style="margin-top:4px">
+      <span class="pill">${esc(seriesName(i.series_id))}</span><span class="pill">${esc(i.source)}</span>${pillFor(i.status)}
+      ${i.status==='suggested' ? `<button class="ghost" onclick="post('/api/ideas/${i.id}/approve').then(loadIdeas)">Approve</button>` : ''}
+      ${['pending','suggested','failed'].includes(i.status) ? `<button class="ghost" onclick="post('/api/ideas/${i.id}/make').then(()=>{toast('Making it');loadIdeas()})">Make now</button>` : ''}
+      ${i.status!=='working' ? `<button class="ghost" onclick="api('/api/ideas/${i.id}',{method:'DELETE'}).then(loadIdeas)">Delete</button>` : ''}
+      ${i.error ? `<span class="pill bad">${esc(i.error.slice(0,90))}</span>` : ''}</div></div>`;
+  $('#ideasSuggested').innerHTML = all.filter(i=>i.status==='suggested').map(row).join('') || '<span class="muted small">Nothing to approve.</span>';
+  $('#ideasPending').innerHTML = all.filter(i=>['pending','working'].includes(i.status)).map(row).join('') || '<span class="muted small">Queue is empty.</span>';
+  $('#ideasDone').innerHTML = all.filter(i=>['done','failed'].includes(i.status)).slice(0,40).map(row).join('') || '<span class="muted small">Nothing yet.</span>';
+}
+async function generate() {
+  const sid = Number($('#genSeries').value); if (!sid) return toast('Create a series first');
+  await post('/api/ideas/generate', {series_id: sid, count: Number($('#genCount').value)||5}); toast('Generating ideas…');
+}
+
+const SERIES_FIELDS = [['name','Name'],['format','Format (story, facts, explainer, listicle, myth, quiz, dialogue, chat, reddit)'],
+  ['audience','Who it is for'],['art_style','Art style (sent with every clip)'],['characters','Characters (exact looks)'],['world','World / setting'],
+  ['tone','Tone'],['hook_formula','Hook formula'],['negative','Never show'],['voice','Voice (e.g. en-US-AndrewNeural; blank = default)'],
+  ['caption_style','Captions (bold, boxed, neon, clean, karaoke, minimal)'],['target_seconds','Length in seconds'],['seed','Seed (same number = more consistent look)']];
+async function loadSeriesTab() {
+  await loadSeries();
+  const presets = await api('/api/presets');
+  $('#presetPick').innerHTML = Object.entries(presets).map(([k,v]) => `<option value="${k}">${esc(v.name)}</option>`).join('') + '<option value="">Blank series</option>';
+  $('#seriesList').innerHTML = SERIES.map(s => `<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${esc(s.name)}</h2>
+      <span>${s.active ? '<span class="pill ok">active</span>' : '<span class="pill">paused</span>'}</span></div>
+      ${SERIES_FIELDS.map(([k,l]) => `<label>${l}</label>${['art_style','characters','world','hook_formula','tone','negative'].includes(k) ? `<textarea data-s="${s.id}" data-k="${k}">${esc(s[k])}</textarea>` : `<input data-s="${s.id}" data-k="${k}" value="${esc(s[k])}">`}`).join('')}
+      <div class="row" style="margin-top:10px"><button class="btn" onclick="saveSeries(${s.id})">Save</button>
+      <button class="ghost" onclick="toggleSeries(${s.id}, ${s.active ? 0 : 1})">${s.active ? 'Pause' : 'Activate'}</button>
+      <button class="ghost" onclick="if(confirm('Delete this series?')) api('/api/series/${s.id}',{method:'DELETE'}).then(loadSeriesTab)">Delete</button></div></div>`).join('');
+}
+async function newSeries() { const preset = $('#presetPick').value; await post('/api/series', preset ? {preset} : {name:'New series'}); loadSeriesTab(); toast('Series created'); }
+async function saveSeries(id) {
+  const body = {}; document.querySelectorAll(`[data-s="${id}"]`).forEach(el => { body[el.dataset.k] = ['target_seconds','seed'].includes(el.dataset.k) ? Number(el.value||0) : el.value; });
+  await api(`/api/series/${id}`, {method:'PUT', body: JSON.stringify(body)}); toast('Saved'); loadSeries();
+}
+async function toggleSeries(id, active) { await api(`/api/series/${id}`, {method:'PUT', body: JSON.stringify({active: !!active})}); loadSeriesTab(); }
+
+async function loadVideos() {
+  await loadSeries();
+  const vids = await api('/api/videos');
+  $('#videoGrid').innerHTML = vids.map(v => `<div class="video" onclick="openVideo(${v.id})">
+      ${v.has_thumbnail ? `<img src="/api/videos/${v.id}/file/thumbnail.jpg" loading="lazy">` : (v.has_video ? `<img src="/api/videos/${v.id}/file/cover.jpg" loading="lazy">` : '<img alt="">')}
+      <div class="meta"><b>${esc(v.title || '(writing…)')}</b><div class="row small" style="margin-top:4px">${pillFor(v.status)}
+      ${v.qa ? `<span class="pill">edit ${v.qa.score}/100</span>` : ''}</div><div class="small muted">${v.publish_at ? when(v.publish_at) : esc(seriesName(v.series_id))}</div></div></div>`).join('')
+    || '<div class="card muted">No videos yet. Type an idea on Home and press Make it now.</div>';
+}
+async function openVideo(id) {
+  const v = await api(`/api/videos/${id}`);
+  const s = v.script || {};
+  $('#dlgBody').innerHTML = `<h2 style="margin-top:0">${esc(v.title)}</h2>
+    ${v.has_video ? `<video src="/api/videos/${id}/file/short.mp4" controls playsinline></video>` : ''}
+    <div class="row" style="margin:8px 0">${pillFor(v.status)} ${v.youtube_id ? `<a class="pill ok" target="_blank" href="https://youtube.com/shorts/${esc(v.youtube_id)}">Open on YouTube</a>` : ''}
+      ${v.status==='ready' ? `<button class="btn" onclick="post('/api/videos/${id}/publish').then(()=>toast('Uploading'))">Upload &amp; schedule</button>` : ''}
+      ${v.has_thumbnail ? `<a class="pill" target="_blank" href="/api/videos/${id}/file/thumbnail.jpg">Thumbnail</a>` : ''}</div>
+    ${s.scenes ? `<b>Script</b> <span class="muted small">Script Doctor ${s.score ?? '?'}/100</span><ol class="small">${s.scenes.map(x => `<li>${esc(x.narration)}</li>`).join('')}</ol>` : ''}
+    ${v.qa ? `<b>Edit review</b> <span class="muted small">${v.qa.score}/100, round ${v.qa.round}</span><ul class="tight small">${(v.qa.issues||[]).map(i => `<li>${i.scene!=null ? 'Line '+(i.scene+1)+': ' : ''}${esc(i.kind)} — ${esc(i.detail)}</li>`).join('') || '<li>No problems found</li>'}</ul>` : ''}
+    ${v.error ? `<div class="pill bad">${esc(v.error)}</div>` : ''}
+    <b>Log</b><pre>${esc(v.log)}</pre>`;
+  dlg.showModal();
+}
+
+async function loadResearch() {
+  const {reports} = await api('/api/research');
+  if (!reports.length) { $('#researchBox').innerHTML = '<div class="card muted">No research yet.</div>'; return; }
+  const r = reports[0].body;
+  const ul = a => `<ul class="tight">${(a||[]).map(x => `<li>${esc(x)}</li>`).join('')}</ul>`;
+  $('#researchBox').innerHTML = `<div class="card"><h2>Summary <span class="muted small">${when(reports[0].created_at)}</span></h2><p>${esc(r.summary)}</p></div>
+    <div class="card"><h2>Winning animation styles</h2>${(r.styles||[]).map(s => `<p><b>${esc(s.name)}</b> — ${esc(s.description)}<br><span class="muted small">${esc(s.why_it_works)}</span></p>`).join('')}</div>
+    <div class="card"><h2>Hooks that work right now</h2>${ul(r.hooks)}</div>
+    <div class="card"><h2>Who is watching</h2>${ul(r.audiences)}<h2>Title patterns</h2>${ul(r.title_patterns)}<h2>Thumbnail patterns</h2>${ul(r.thumbnail_patterns)}</div>
+    <div class="card"><h2>Top videos studied</h2><div class="list small">${(r.top_videos||[]).map(v => `<div class="item"><a target="_blank" href="https://youtube.com/shorts/${esc(v.id)}">${esc(v.title)}</a> <span class="muted">${esc(v.channel)} · ${Number(v.views).toLocaleString()} views · ${Number(v.views_per_day).toLocaleString()}/day</span></div>`).join('')}</div></div>`;
+}
+
+async function loadComments() {
+  const all = await api('/api/comments');
+  $('#commentsNew').innerHTML = all.filter(c => c.status==='new').map(c => `<div class="item">
+      <div class="small muted">${esc(c.author)} on “${esc(c.video_title)}” <span class="pill">${esc(c.label||'?')}</span></div>
+      <div>${esc(c.text)}</div>
+      <textarea id="r_${esc(c.id)}" style="margin-top:6px;min-height:50px">${esc(c.suggested_reply||'')}</textarea>
+      <div class="row" style="margin-top:6px"><button class="btn" onclick="replyTo('${esc(c.id)}')">Reply</button>
+      <button class="ghost" onclick="post('/api/comments/${esc(c.id)}/ignore').then(loadComments)">Skip</button></div></div>`).join('') || '<span class="muted small">All caught up.</span>';
+  $('#commentsDone').innerHTML = all.filter(c => c.status!=='new').slice(0,50).map(c => `<div class="item"><span class="pill">${esc(c.status)}</span> ${esc(c.text.slice(0,140))}${c.reply_text ? `<div class="muted">↳ ${esc(c.reply_text)}</div>` : ''}</div>`).join('');
+}
+async function replyTo(id) { const text = document.getElementById('r_'+id).value.trim(); if (!text) return; await post(`/api/comments/${id}/reply`, {text}); toast('Replied'); loadComments(); }
+
+async function loadSettings() {
+  const s = (await api('/api/state')).settings;
+  document.querySelectorAll('[data-set]').forEach(el => {
+    const v = s[el.dataset.set];
+    if (el.type === 'checkbox') el.checked = !!v; else el.value = Array.isArray(v) ? v.join(', ') : (v ?? '');
+  });
+}
+async function saveSettings() {
+  const body = {};
+  document.querySelectorAll('[data-set]').forEach(el => { body[el.dataset.set] = el.type === 'checkbox' ? el.checked : (el.type === 'number' ? Number(el.value) : el.value); });
+  await api('/api/settings', {method:'PUT', body: JSON.stringify(body)}); toast('Settings saved');
+}
+
+function load(tab) {
+  ({home: loadHome, ideas: loadIdeas, series: loadSeriesTab, videos: loadVideos, research: loadResearch, comments: loadComments, settings: loadSettings})[tab]();
+}
+const dlg = document.getElementById('dlg');
+loadSeries().then(loadHome);
+setInterval(() => { const t = document.querySelector('#tabs button.on').dataset.tab; if (['home','videos','ideas'].includes(t) && !dlg.open) load(t); }, 15000);
+</script>
+</body>
+</html>
