@@ -62,7 +62,7 @@ export function apiRouter() {
     clearSession(res);
     res.json({ ok: true });
   });
-  r.get('/ping', (_req, res) => res.json({ ok: true, time: new Date().toISOString() }));
+  r.get('/ping', (_req, res) => res.json({ ok: true, time: new Date().toISOString(), version: (process.env.RAILWAY_GIT_COMMIT_SHA ?? 'dev').slice(0, 7) }));
 
   r.use(requireAuth);
 

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Route, Routes, useLocation } from 'react-router-dom';
-import { api, setToken, setUnauthorizedHandler, type Mode } from './api';
+import { api, ApiError, setToken, setUnauthorizedHandler, type Mode } from './api';
 import { Ctx, type StatusData } from './context';
 import { usePoll } from './hooks';
 import { Modal } from './components/ui';
@@ -29,10 +29,14 @@ const NAV = [
 ];
 const BOTTOM = ['/', '/portfolio', '/agents', '/trades'];
 
-function Login({ onDone }: { onDone: () => void }) {
+function Login({ onDone, notice }: { onDone: () => void; notice: string | null }) {
   const [pw, setPw] = useState('');
-  const [err, setErr] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(notice);
   const [busy, setBusy] = useState(false);
+  const [version, setVersion] = useState<string>('…');
+  useEffect(() => {
+    api<{ version: string }>('/ping').then((r) => setVersion(r.version)).catch(() => setVersion('server not reachable'));
+  }, []);
   return (
     <div className="login">
       <form
@@ -43,9 +47,14 @@ function Login({ onDone }: { onDone: () => void }) {
           setErr(null);
           try {
             const r = await api<{ token: string }>('/auth/login', { method: 'POST', body: { password: pw } });
+            if (!r.token) throw new Error('Server is running an old version (no login token). Redeploy the latest commit on Railway.');
             setToken(r.token);
             // Confirm the session works before leaving the login screen, so a problem shows an error instead of a loop.
-            await api('/status');
+            try {
+              await api('/status');
+            } catch (e3) {
+              throw new Error(`Password accepted, but the session check failed: ${(e3 as Error).message}`);
+            }
             onDone();
           } catch (e2) {
             setErr((e2 as Error).message);
@@ -66,6 +75,7 @@ function Login({ onDone }: { onDone: () => void }) {
           {busy ? 'Signing in…' : 'Sign in'}
         </button>
         <p className="muted small">This is the APP_PASSWORD you set on your server.</p>
+        <p className="muted small">Server version: {version}</p>
       </form>
     </div>
   );
@@ -139,6 +149,7 @@ function ModeSwitch({ mode, setMode }: { mode: Mode; setMode: (m: Mode) => void 
 
 export default function App() {
   const [authed, setAuthed] = useState<boolean | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [mode, setModeState] = useState<Mode>(() => (localStorage.getItem('atl-mode') === 'live' ? 'live' : 'paper'));
   const [menuOpen, setMenuOpen] = useState(false);
   const loc = useLocation();
@@ -148,13 +159,26 @@ export default function App() {
   };
   useEffect(() => {
     setUnauthorizedHandler(() => setAuthed(false));
-    api('/status').then(() => setAuthed(true)).catch(() => setAuthed(false));
+    let cancelled = false;
+    const check = (attempt: number) => {
+      api('/status')
+        .then(() => !cancelled && setAuthed(true))
+        .catch((e) => {
+          if (cancelled) return;
+          if (e instanceof ApiError && e.status === 401) return setAuthed(false);
+          // Server restarting or unreachable: don't throw the user back to login; retry.
+          if (attempt < 10) setTimeout(() => check(attempt + 1), 3000);
+          else { setNotice(`Can't reach the server: ${(e as Error).message}`); setAuthed(false); }
+        });
+    };
+    check(0);
+    return () => { cancelled = true; };
   }, []);
   useEffect(() => setMenuOpen(false), [loc.pathname]);
   const { data: status, reload } = usePoll<StatusData>(authed ? '/status' : null, 10_000);
 
-  if (authed === null) return <div className="empty">Loading…</div>;
-  if (!authed) return <Login onDone={() => setAuthed(true)} />;
+  if (authed === null) return <div className="empty">Connecting to server…</div>;
+  if (!authed) return <Login notice={notice} onDone={() => { setNotice(null); setAuthed(true); }} />;
 
   const ms = status?.modes[mode];
   const live = mode === 'live';
