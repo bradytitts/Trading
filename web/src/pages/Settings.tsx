@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api } from '../api';
+import { api, setToken } from '../api';
 import { useApp } from '../context';
 import { usePoll } from '../hooks';
 import { Badge, Card, ConfirmAction, ErrorBox } from '../components/ui';
@@ -144,7 +144,7 @@ export default function Settings({ onLogout }: { onLogout: () => void }) {
           </table>
         </div>
       </Card>
-      <button className="btn" onClick={async () => { await api('/auth/logout', { method: 'POST' }); onLogout(); }}>Log out</button>
+      <button className="btn" onClick={async () => { await api('/auth/logout', { method: 'POST' }); setToken(null); onLogout(); }}>Log out</button>
     </>
   );
 }

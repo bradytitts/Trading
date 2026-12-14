@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Route, Routes, useLocation } from 'react-router-dom';
-import { api, setUnauthorizedHandler, type Mode } from './api';
+import { api, setToken, setUnauthorizedHandler, type Mode } from './api';
 import { Ctx, type StatusData } from './context';
 import { usePoll } from './hooks';
 import { Modal } from './components/ui';
@@ -42,7 +42,10 @@ function Login({ onDone }: { onDone: () => void }) {
           setBusy(true);
           setErr(null);
           try {
-            await api('/auth/login', { method: 'POST', body: { password: pw } });
+            const r = await api<{ token: string }>('/auth/login', { method: 'POST', body: { password: pw } });
+            setToken(r.token);
+            // Confirm the session works before leaving the login screen, so a problem shows an error instead of a loop.
+            await api('/status');
             onDone();
           } catch (e2) {
             setErr((e2 as Error).message);

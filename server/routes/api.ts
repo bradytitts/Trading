@@ -54,9 +54,9 @@ export function apiRouter() {
       audit(null, 'user', 'login_failed', { ip });
       return res.status(401).json({ error: 'Wrong password' });
     }
-    issueSession(res);
+    const token = issueSession(res);
     audit(null, 'user', 'login', { ip });
-    res.json({ ok: true });
+    res.json({ ok: true, token });
   });
   r.post('/auth/logout', (_req, res) => {
     clearSession(res);

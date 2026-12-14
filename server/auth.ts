@@ -26,24 +26,35 @@ function parseCookies(h: string | undefined): Record<string, string> {
   return out;
 }
 
-export function issueSession(res: Response) {
+/**
+ * Issues a session token. It is set as a cookie AND returned to the client, which keeps
+ * it in localStorage and sends it as a Bearer header: iPhone Home Screen web apps do not
+ * always keep cookies, which otherwise causes a login loop.
+ */
+export function issueSession(res: Response): string {
   const exp = String(Date.now() + TTL_MS);
   const token = `${exp}.${sign(exp)}`;
-  res.setHeader('Set-Cookie', `${COOKIE}=${token}; HttpOnly; Path=/; SameSite=Strict; Max-Age=${TTL_MS / 1000}${config.production ? '; Secure' : ''}`);
+  res.setHeader('Set-Cookie', `${COOKIE}=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${TTL_MS / 1000}${config.production ? '; Secure' : ''}`);
+  return token;
 }
 
 export function clearSession(res: Response) {
-  res.setHeader('Set-Cookie', `${COOKIE}=; HttpOnly; Path=/; SameSite=Strict; Max-Age=0${config.production ? '; Secure' : ''}`);
+  res.setHeader('Set-Cookie', `${COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0${config.production ? '; Secure' : ''}`);
 }
 
-export function isAuthed(req: Request): boolean {
-  const token = parseCookies(req.headers.cookie)[COOKIE];
+function validToken(token: string | undefined): boolean {
   if (!token) return false;
   const [exp, sig] = token.split('.');
   if (!exp || !sig) return false;
   const expected = sign(exp);
   if (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return false;
   return Number(exp) > Date.now();
+}
+
+export function isAuthed(req: Request): boolean {
+  const h = req.headers.authorization;
+  const bearer = h?.startsWith('Bearer ') ? h.slice(7).trim() : undefined;
+  return validToken(bearer) || validToken(parseCookies(req.headers.cookie)[COOKIE]);
 }
 
 export function requireAuth(req: Request, res: Response, next: NextFunction) {
