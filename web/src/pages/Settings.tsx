@@ -95,6 +95,7 @@ const ENGINE_FIELDS: [string, string][] = [
   ['slippageBps', 'Assumed slippage (basis points per side)'],
   ['commissionPerShare', 'Assumed commission ($/share)'],
   ['maxAiCallsPerCycle', 'Max OpenAI calls per cycle (cost cap)'],
+  ['maxCorrelation', 'Skip new buys more correlated than this with a holding (0.8 = 80%)'],
 ];
 
 export default function Settings({ onLogout }: { onLogout: () => void }) {

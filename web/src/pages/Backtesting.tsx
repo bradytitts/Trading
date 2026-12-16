@@ -12,7 +12,7 @@ function Result({ r }: { r: any }) {
   const curve = r.equity_curve ?? r.equityCurve ?? [];
   const isPts = curve.filter((p: any) => p.segment === 'in').map((p: any) => ({ t: p.t, v: (p.equity - 1) * 100 }));
   const oosPts = curve.filter((p: any) => p.segment === 'out').map((p: any) => ({ t: p.t, v: (p.equity - 1) * 100 }));
-  const verdict = r.verdict ?? { reasons: r.reasons, overfitWarnings: r.overfitWarnings };
+  const verdict = r.verdict ?? { reasons: r.reasons, overfitWarnings: r.overfitWarnings, robustness: r.robustness };
   const trades = r.sample_trades ?? r.sampleTrades ?? [];
   const qualified = r.qualified === 1 || r.qualified === true;
   return (
@@ -25,6 +25,19 @@ function Result({ r }: { r: any }) {
       <div className="table-wrap"><StatsTable is={r.in_sample ?? r.inSample} oos={r.out_sample ?? r.outSample} /></div>
       {(verdict?.reasons ?? []).map((x: string) => <div key={x} className="neg">✕ {x}</div>)}
       {(verdict?.overfitWarnings ?? []).map((x: string) => <div key={x} className="warn">⚠ {x}</div>)}
+      {verdict?.robustness && (
+        <>
+          <h3>Robustness checks (anti-overfitting)</h3>
+          <div>
+            Out-of-sample periods profitable: <b>{verdict.robustness.profitablePeriods} of {verdict.robustness.periods.length}</b>{' '}
+            <span className="muted">({verdict.robustness.periods.map((p: any) => `${p.from.slice(0, 7)}: ${pct(p.returnPct, 1)} / ${p.trades} trades`).join(' · ')})</span>
+          </div>
+          <div>
+            Nearby settings still profitable: <b>{Math.round(verdict.robustness.neighborPassRate * 100)}%</b>{' '}
+            <span className="muted">(each setting nudged ±20%: {verdict.robustness.neighbors.map((n: any) => `${n.change} → PF ${num(n.oosProfitFactor)}`).join(' · ')})</span>
+          </div>
+        </>
+      )}
       {(verdict?.caveats ?? ['Past performance does not guarantee future results.']).map((x: string) => <div key={x} className="muted">ⓘ {x}</div>)}
       {trades.length > 0 && (
         <>

@@ -100,6 +100,7 @@ export interface EngineSettings {
   commissionPerShare: number;
   maxAiCallsPerCycle: number;
   backtestYears: number;
+  maxCorrelation: number;
 }
 
 export const DEFAULT_ENGINE: EngineSettings = {
@@ -115,6 +116,7 @@ export const DEFAULT_ENGINE: EngineSettings = {
   commissionPerShare: 0,
   maxAiCallsPerCycle: 12,
   backtestYears: 4,
+  maxCorrelation: 0.8,
 };
 
 export const ENGINE_BOUNDS: Partial<Record<keyof EngineSettings, [number, number]>> = {
@@ -129,6 +131,7 @@ export const ENGINE_BOUNDS: Partial<Record<keyof EngineSettings, [number, number
   commissionPerShare: [0, 0.05],
   maxAiCallsPerCycle: [0, 50],
   backtestYears: [2, 8],
+  maxCorrelation: [0.3, 1],
 };
 
 export function getEngineSettings(mode: Mode): EngineSettings {

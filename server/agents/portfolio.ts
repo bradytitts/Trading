@@ -3,6 +3,7 @@ import { askJson, type AiBudget } from '../ai/openai.js';
 import type { Position } from '../broker/types.js';
 import type { ModeContext } from '../engine/context.js';
 import { evaluateOrder, type RiskState } from '../engine/riskEngine.js';
+import { trailingStop } from '../engine/backtester.js';
 import { getLimits } from '../engine/state.js';
 import { tradesByStatus, updateTrade, type TradeRow } from '../engine/trades.js';
 import { post } from './bus.js';
@@ -84,15 +85,22 @@ export async function reviewPositions(ctx: ModeContext, cycleId: string, riskSta
       }
       continue;
     }
-    // Move stop to breakeven once the trade is up 1R. Stops only ever move UP.
-    if (R && R > 0 && pos.currentPrice >= t.entry_price + R && stopOrder.stopPrice !== null && stopOrder.stopPrice < t.entry_price) {
-      const newStop = round2(t.entry_price);
-      if (newStop < pos.currentPrice) {
+    // Trailing stop (same rule the backtester simulates): once the trade is up 1R, the stop
+    // follows the highest price seen at a distance of 1R. First step = breakeven. Stops only move UP.
+    const highWater = Math.max(t.high_water ?? t.entry_price, pos.currentPrice);
+    if (highWater !== t.high_water) updateTrade(mode, t.id, { high_water: highWater });
+    if (R && R > 0 && highWater >= t.entry_price + R && stopOrder.stopPrice !== null) {
+      const newStop = round2(trailingStop(highWater, R));
+      // Ignore tiny moves (<0.25%) so we don't spam the broker with replacements.
+      if (newStop > stopOrder.stopPrice * 1.0025 && newStop < pos.currentPrice) {
         try {
           const rep = await ctx.broker.replaceStop(stopOrder.id, newStop);
           upsertBrokerOrder(mode, rep, { purpose: 'bracket_leg', tradeId: t.id, leg: 'stop_loss' });
           updateTrade(mode, t.id, { stop_price: newStop });
-          post(mode, cycleId, 'portfolio', 'action', `${t.symbol}: up 1R; raised stop to breakeven $${newStop.toFixed(2)}`, {}, { symbol: t.symbol });
+          const locked = (newStop - t.entry_price) * t.qty;
+          post(mode, cycleId, 'portfolio', 'action',
+            `${t.symbol}: trailing stop raised $${stopOrder.stopPrice.toFixed(2)} -> $${newStop.toFixed(2)} (${locked >= 0 ? `locks in at least $${locked.toFixed(2)} profit` : `limits loss to $${(-locked).toFixed(2)}`})`,
+            { highWater, R }, { symbol: t.symbol });
         } catch (e) {
           post(mode, cycleId, 'portfolio', 'error', `${t.symbol}: failed to raise stop: ${(e as Error).message}`, {}, { symbol: t.symbol });
         }

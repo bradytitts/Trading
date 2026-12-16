@@ -19,6 +19,7 @@ export interface TradeRow {
   target_price: number | null;
   initial_stop: number | null;
   max_hold_days: number | null;
+  high_water: number | null;
   realized_pl: number | null;
   realized_plpc: number | null;
   reasoning: string | null;

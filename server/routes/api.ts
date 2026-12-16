@@ -11,7 +11,7 @@ import { accountMetrics, RETIREMENT, strategyLiveStats } from '../agents/perform
 import { loadStrategies, setStrategyStatus } from '../agents/strategy.js';
 import { BACKTEST_BASKET } from '../agents/universe.js';
 import { completedBars } from '../agents/scout.js';
-import { runBacktest, QUALIFICATION } from '../engine/backtester.js';
+import { evaluateStrategy, QUALIFICATION, ROBUSTNESS } from '../engine/backtester.js';
 import { getContext } from '../engine/context.js';
 import { accountModeCheck, buildRiskState, lastOrders, runCycle, runningCycle } from '../engine/orchestrator.js';
 import { assessAccount } from '../engine/riskEngine.js';
@@ -101,7 +101,7 @@ export function apiRouter() {
     });
   });
 
-  r.get('/templates', (_req, res) => res.json({ templates: Object.values(TEMPLATES).map(({ signals: _s, ...t }) => t), qualification: QUALIFICATION, retirement: RETIREMENT }));
+  r.get('/templates', (_req, res) => res.json({ templates: Object.values(TEMPLATES).map(({ signals: _s, ...t }) => t), qualification: QUALIFICATION, robustness: ROBUSTNESS, retirement: RETIREMENT }));
 
   r.get('/audit', (req, res) => {
     const mode = isMode(req.query.mode) ? req.query.mode : null;
@@ -390,7 +390,10 @@ export function apiRouter() {
     const start = new Date(Date.now() - (eng.backtestYears + 1) * 365 * 86_400_000);
     const raw = await ctx.data.getDailyBars(BACKTEST_BASKET, start);
     const bars = Object.fromEntries(Object.entries(raw).map(([s, b]) => [s, completedBars(b)]));
-    const result = runBacktest(tpl, p.params, bars, { slippageBps: eng.slippageBps, commissionPerShare: eng.commissionPerShare, secFeeRate: 0.0000278 });
+    const result = evaluateStrategy(tpl, p.params, bars, { slippageBps: eng.slippageBps, commissionPerShare: eng.commissionPerShare, secFeeRate: 0.0000278 }, (raw) => {
+      const r = sanitizeParams(tpl, raw);
+      return r.ok ? r.params : null;
+    });
     res.json({ params: p.params, notes: p.notes, result });
   }));
 

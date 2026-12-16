@@ -126,3 +126,30 @@ export function computeFeatures(bars: Bar[]): Features | null {
     lastBarDate: bars[i].t,
   };
 }
+
+/** Pearson correlation of daily returns over the last `n` common bars (matched by date). Null if too little overlap. */
+export function returnCorrelation(a: Bar[], b: Bar[], n = 60): number | null {
+  const bByDate = new Map(b.map((x) => [x.t.slice(0, 10), x.c]));
+  const pairs: [number, number][] = [];
+  for (const x of a) {
+    const y = bByDate.get(x.t.slice(0, 10));
+    if (y !== undefined) pairs.push([x.c, y]);
+  }
+  const p = pairs.slice(-(n + 1));
+  if (p.length < 30) return null;
+  const ra: number[] = [];
+  const rb: number[] = [];
+  for (let i = 1; i < p.length; i++) {
+    ra.push(p[i][0] / p[i - 1][0] - 1);
+    rb.push(p[i][1] / p[i - 1][1] - 1);
+  }
+  const ma = ra.reduce((s, v) => s + v, 0) / ra.length;
+  const mb = rb.reduce((s, v) => s + v, 0) / rb.length;
+  let cov = 0, va = 0, vb = 0;
+  for (let i = 0; i < ra.length; i++) {
+    cov += (ra[i] - ma) * (rb[i] - mb);
+    va += (ra[i] - ma) ** 2;
+    vb += (rb[i] - mb) ** 2;
+  }
+  return va > 0 && vb > 0 ? cov / Math.sqrt(va * vb) : null;
+}

@@ -21,6 +21,7 @@ import {
   getEngineSettings, getLimits, getLiveActivation, getPeakEquity, isHalted, liveOrderGate, setEmergency, setRiskHalt, tradingDayET, updatePeakEquity,
 } from './state.js';
 import { latestSignal } from './strategies.js';
+import { returnCorrelation } from './indicators.js';
 import { createTrade, updateTrade } from './trades.js';
 
 export type CycleKind = 'full' | 'monitor' | 'develop';
@@ -190,7 +191,7 @@ async function seekEntries(ctx: ModeContext, cycleId: string, marketOpen: boolea
   const eng = getEngineSettings(mode);
   const limits = getLimits(mode);
   // The scan always runs (it is read-only), so market conditions stay current even when closed.
-  const scan = await runScout(ctx, cycleId, limits);
+  const scan = await runScout(ctx, cycleId, limits, riskState.positions.map((p) => p.symbol));
   const strategies = loadStrategies(mode, 'deployed');
   if (!marketOpen) {
     post(mode, cycleId, 'portfolio', 'observation', 'Market closed: no new entries this cycle');
@@ -231,7 +232,23 @@ async function seekEntries(ctx: ModeContext, cycleId: string, marketOpen: boolea
   post(mode, cycleId, 'strategy', 'observation', signals.length ? `Entry signals today: ${signals.map((s) => s.symbol).join(', ')}` : 'No deployed strategy signals an entry on the latest completed bar.', { signals });
   if (!signals.length) return 'no signals';
 
-  const top = signals.slice(0, eng.maxCandidatesResearched);
+  // Diversification: skip signals that move almost in lockstep with what we already hold
+  // (checked before research, so it also saves AI calls).
+  const heldBars = riskState.positions.map((p) => ({ symbol: p.symbol, bars: scan.bars[p.symbol] })).filter((h) => h.bars?.length);
+  const diversified: typeof signals = [];
+  for (const sig of signals) {
+    const peers = [...heldBars, ...diversified.map((d) => ({ symbol: d.symbol, bars: scan.bars[d.symbol] }))];
+    const clash = peers
+      .map((h) => ({ symbol: h.symbol, corr: returnCorrelation(scan.bars[sig.symbol], h.bars) }))
+      .find((x) => x.corr !== null && x.corr > eng.maxCorrelation);
+    if (clash) {
+      post(mode, cycleId, 'portfolio', 'rejection', `${sig.symbol}: skipped, ${(clash.corr! * 100).toFixed(0)}% correlated with ${clash.symbol} (limit ${(eng.maxCorrelation * 100).toFixed(0)}%). Avoids doubling up on the same bet.`, { clash }, { symbol: sig.symbol });
+      continue;
+    }
+    diversified.push(sig);
+  }
+  if (!diversified.length) return `${signals.length} signal(s), all too correlated with holdings`;
+  const top = diversified.slice(0, eng.maxCandidatesResearched);
   let snaps: Awaited<ReturnType<typeof ctx.data.getSnapshots>> = {};
   try {
     snaps = await ctx.data.getSnapshots(top.map((s) => s.symbol));

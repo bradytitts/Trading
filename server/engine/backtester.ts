@@ -16,7 +16,7 @@ export interface BtTrade {
   exit: number;
   ret: number; // net return incl. costs
   bars: number;
-  reason: 'stop' | 'target' | 'time' | 'end';
+  reason: 'stop' | 'trail' | 'target' | 'time' | 'end';
 }
 
 export interface SegmentStats {
@@ -44,6 +44,21 @@ export interface BacktestResult {
   qualified: boolean;
   reasons: string[];
   overfitWarnings: string[];
+  robustness?: Robustness;
+}
+
+export interface Robustness {
+  periods: { from: string; to: string; trades: number; returnPct: number }[];
+  profitablePeriods: number;
+  neighbors: { change: string; oosProfitFactor: number; oosTrades: number }[];
+  neighborPassRate: number;
+}
+
+export const ROBUSTNESS = {
+  periods: 3, // out-of-sample period is split into this many slices
+  minProfitablePeriods: 2,
+  paramShift: 0.2, // each parameter nudged by +/-20%
+  minNeighborPassRate: 0.6, // share of nudged variants that must keep OOS profit factor >= 1
 }
 
 export const QUALIFICATION = {
@@ -55,6 +70,11 @@ export const QUALIFICATION = {
   minIsProfitFactor: 1.05,
   maxIsOosPfRatio: 2.0, // IS PF more than 2x OOS PF => likely overfit
 };
+
+/** Trailing-stop rule shared by the backtester and the live Portfolio Manager. */
+export function trailingStop(highWater: number, riskPerShare: number) {
+  return highWater - riskPerShare;
+}
 
 /** Per-trade capital fraction used to build the illustrative equity curve. */
 const ALLOCATION = 0.1;
@@ -75,22 +95,26 @@ function simulateSymbol(symbol: string, bars: Bar[], templateId: string, p: Reco
     const e = i + 1;
     const entry = bars[e].o * (1 + slip);
     const a = atr[i] as number;
-    const stop = bars[i].c - p.stopAtr * a;
+    const initialStop = bars[i].c - p.stopAtr * a;
+    const R = p.stopAtr * a; // initial risk per share
+    let stop = initialStop;
     const target = bars[i].c + p.targetAtr * a;
     let exit: number | null = null;
     let reason: BtTrade['reason'] = 'end';
+    let highWater = entry;
     let j = e;
     for (; j < bars.length; j++) {
       const b = bars[j];
+      const stopReason = stop > initialStop ? 'trail' : 'stop';
       if (j > e && b.o <= stop) {
         exit = b.o; // gapped through the stop
-        reason = 'stop';
+        reason = stopReason;
         break;
       }
       // Conservative: if both stop and target are inside the bar, assume the stop hit first.
       if (b.l <= stop) {
         exit = Math.min(stop, b.o);
-        reason = 'stop';
+        reason = stopReason;
         break;
       }
       if (b.h >= target) {
@@ -103,6 +127,11 @@ function simulateSymbol(symbol: string, bars: Bar[], templateId: string, p: Reco
         reason = 'time';
         break;
       }
+      // Trailing stop (same rule as live trading): once the close is 1R above entry,
+      // the stop follows the highest close at a distance of 1R. It only moves up,
+      // and only takes effect from the next bar (no look-ahead).
+      highWater = Math.max(highWater, b.c);
+      if (highWater >= entry + R) stop = Math.max(stop, trailingStop(highWater, R));
     }
     if (exit === null) {
       j = bars.length - 1;
@@ -211,5 +240,57 @@ export function runBacktest(templateId: string, params: Record<string, number>, 
     qualified: reasons.length === 0 && overfit.length === 0,
     reasons,
     overfitWarnings: overfit,
+  };
+}
+
+/**
+ * Robustness checks against overfitting (no look-ahead, no extra data cost):
+ *  1. Consistency: the out-of-sample period is split into slices; most must be profitable,
+ *     so one lucky streak can't carry the result.
+ *  2. Parameter stability: every parameter is nudged up and down; a real edge survives small
+ *     changes, a curve-fitted one collapses.
+ */
+export function evaluateStrategy(
+  templateId: string,
+  params: Record<string, number>,
+  barsBySymbol: Record<string, Bar[]>,
+  costs: Costs,
+  sanitize: (raw: Record<string, number>) => Record<string, number> | null,
+): BacktestResult {
+  const base = runBacktest(templateId, params, barsBySymbol, costs);
+  const oosTrades = base.splitDate
+    ? Object.keys(barsBySymbol).flatMap((s) => (barsBySymbol[s].length > 260 ? simulateSymbol(s, barsBySymbol[s], templateId, params, costs) : [])).filter((t) => t.entryDate >= base.splitDate!)
+    : [];
+  const periods: Robustness['periods'] = [];
+  if (base.splitDate && base.end) {
+    const a = Date.parse(base.splitDate), b = Date.parse(base.end);
+    for (let k = 0; k < ROBUSTNESS.periods; k++) {
+      const from = new Date(a + ((b - a) * k) / ROBUSTNESS.periods).toISOString();
+      const to = new Date(a + ((b - a) * (k + 1)) / ROBUSTNESS.periods).toISOString();
+      const ts = oosTrades.filter((t) => t.entryDate >= from && (k === ROBUSTNESS.periods - 1 ? true : t.entryDate < to));
+      periods.push({ from, to, trades: ts.length, returnPct: ts.reduce((x, t) => x + t.ret, 0) * 100 });
+    }
+  }
+  const profitablePeriods = periods.filter((p) => p.returnPct > 0).length;
+  const neighbors: Robustness['neighbors'] = [];
+  for (const key of Object.keys(params)) {
+    for (const dir of [-1, 1]) {
+      const variant = sanitize({ ...params, [key]: params[key] * (1 + dir * ROBUSTNESS.paramShift) });
+      if (!variant || variant[key] === params[key]) continue; // clamped to the same value: not informative
+      const r = runBacktest(templateId, variant, barsBySymbol, costs);
+      neighbors.push({ change: `${key} ${dir > 0 ? '+' : '-'}${ROBUSTNESS.paramShift * 100}% (${variant[key]})`, oosProfitFactor: r.outSample.profitFactor, oosTrades: r.outSample.trades });
+    }
+  }
+  const neighborPassRate = neighbors.length ? neighbors.filter((n) => n.oosProfitFactor >= 1).length / neighbors.length : 1;
+  const overfit = [...base.overfitWarnings];
+  if (base.outSample.trades >= QUALIFICATION.minOosTrades && profitablePeriods < ROBUSTNESS.minProfitablePeriods)
+    overfit.push(`Only ${profitablePeriods} of ${ROBUSTNESS.periods} out-of-sample periods were profitable: results depend on one lucky stretch`);
+  if (neighbors.length && neighborPassRate < ROBUSTNESS.minNeighborPassRate)
+    overfit.push(`Fragile parameters: only ${Math.round(neighborPassRate * 100)}% of nearby settings stay profitable (need ${ROBUSTNESS.minNeighborPassRate * 100}%)`);
+  return {
+    ...base,
+    overfitWarnings: overfit,
+    qualified: base.reasons.length === 0 && overfit.length === 0,
+    robustness: { periods, profitablePeriods, neighbors, neighborPassRate },
   };
 }

@@ -113,6 +113,11 @@ Live orders are blocked again automatically if you change live risk limits, swap
 | Execution | Idempotent orders, duplicate prevention, broker reconciliation | Deterministic |
 | Performance | Live stats per strategy; retires deteriorating strategies; daily report | Deterministic plus AI summary |
 
+**Built-in edge protections (free, no setup):**
+- *Trailing stops*: once a trade is up by its initial risk (1R), the stop follows the highest price at a 1R distance and never moves down. The backtester simulates the exact same rule, so tested and live behaviour match.
+- *Robustness checks*: besides the out-of-sample test, a strategy must be profitable in at least 2 of 3 separate out-of-sample periods, and stay profitable in at least 60% of variants with each setting nudged ±20%. This rejects curve-fitted strategies that only worked by luck.
+- *Correlation filter*: a new buy is skipped if its last 60 days of returns are more than 80% correlated with a stock already held (adjustable in Settings), so one move can't hit several positions at once.
+
 **Reliability:** deterministic client order IDs plus a unique database constraint prevent duplicate orders. After a network error the app looks the order up instead of resending it. Each cycle reconciles local records against Alpaca. Interrupted cycles are flagged on restart. Paper and live use separate credentials, endpoints, database rows and settings, and each cycle checks that the account number matches the mode.
 
 **Data honesty:** prices, balances, fills and P&L always come from Alpaca. Missing data is shown as "—" or "unavailable", never estimated. Company fundamentals and earnings dates are **not** available from Alpaca and are not analyzed. The app says so in each research note.

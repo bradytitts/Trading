@@ -184,6 +184,12 @@ CREATE TABLE IF NOT EXISTS risk_events (
 );
 `;
 
+/** Additive migrations for databases created by earlier versions. */
+function migrate(db: DB) {
+  const cols = (t: string) => (db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map((c) => c.name);
+  if (!cols('trades').includes('high_water')) db.exec('ALTER TABLE trades ADD COLUMN high_water REAL');
+}
+
 let instance: DB | null = null;
 
 export function openDb(file?: string): DB {
@@ -191,6 +197,7 @@ export function openDb(file?: string): DB {
   if (target !== ':memory:') fs.mkdirSync(path.dirname(target), { recursive: true });
   const db = new Database(target);
   db.exec(SCHEMA);
+  migrate(db);
   return db;
 }
 
