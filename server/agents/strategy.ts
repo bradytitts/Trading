@@ -38,6 +38,58 @@ export function setStrategyStatus(mode: Mode, id: string, status: StrategyRow['s
     .run(status, reason, status, ts, status, ts, extra.backtestId ?? null, id, mode);
 }
 
+/** created_by value for strategies the user suggested. */
+export const USER_CREATOR = 'you';
+
+export function pendingUserSuggestions(mode: Mode): StrategyRow[] {
+  return loadStrategies(mode, 'proposed').filter((s) => s.created_by === USER_CREATOR).reverse();
+}
+
+/** Insert a validated strategy row (status 'proposed'). */
+export function insertStrategy(mode: Mode, p: { template: string; params: Record<string, number>; name?: string; rationale: string; createdBy: string; aiUsed: boolean }): StrategyRow {
+  const id = newId('strat');
+  const name = (p.name || `${TEMPLATES[p.template].name} ${id.slice(-4)}`).slice(0, 80);
+  getDb()
+    .prepare('INSERT INTO strategies(id, mode, name, template, params, status, rationale, created_by, created_at, ai_used) VALUES (?,?,?,?,?,?,?,?,?,?)')
+    .run(id, mode, name, p.template, JSON.stringify(p.params), 'proposed', p.rationale, p.createdBy, now(), p.aiUsed ? 1 : 0);
+  return loadStrategies(mode).find((x) => x.id === id)!;
+}
+
+export type Interpretation =
+  | { fits: true; template: string; params: Record<string, unknown>; name: string; interpretation: string; notIncluded: string[] }
+  | { fits: false; explanation: string };
+
+/**
+ * Strategy Agent: translate a plain-English idea into one of the tested templates.
+ * It must say what it could not include, and refuse ideas that do not fit, rather than fake them.
+ */
+export async function interpretSuggestion(text: string, budget: AiBudget): Promise<{ ok: true; data: Interpretation } | { ok: false; error: string }> {
+  const templates = Object.values(TEMPLATES).map((t) => ({ id: t.id, name: t.name, description: t.description, params: t.params }));
+  const ai = await askJson<Record<string, unknown>>(
+    `You are the Strategy Agent. A user describes a stock-trading idea in plain English. Translate it into ONE of the provided templates with parameters inside the allowed ranges. The system can only trade long (buy, then sell) on daily price/volume bars of large US stocks, with a stop-loss, a take-profit and a maximum holding time. It has NO fundamentals, earnings, news-based, intraday, options, shorting or leverage capability.
+If the core of the idea fits a template, output {"fits":true,"template":id,"name":short name,"interpretation":"one or two plain sentences, for a beginner, saying exactly what the rules will do","notIncluded":["parts of the idea that cannot be implemented"],"params":{...}}.
+If the core of the idea cannot be expressed by any template, output {"fits":false,"explanation":"plain-English reason, and the closest thing the app can test instead"}. Never pretend an idea is implemented when it is not.`,
+    JSON.stringify({ idea: text, templates }),
+    budget,
+  );
+  if (!ai.ok || !ai.data) return { ok: false, error: ai.error ?? 'no answer' };
+  const d = ai.data;
+  if (d.fits === true && typeof d.template === 'string' && TEMPLATES[d.template]) {
+    return {
+      ok: true,
+      data: {
+        fits: true,
+        template: d.template,
+        params: (d.params ?? {}) as Record<string, unknown>,
+        name: String(d.name ?? '').slice(0, 60),
+        interpretation: String(d.interpretation ?? '').slice(0, 600),
+        notIncluded: Array.isArray(d.notIncluded) ? d.notIncluded.map(String).slice(0, 8) : [],
+      },
+    };
+  }
+  return { ok: true, data: { fits: false, explanation: String(d.explanation ?? 'This idea does not fit any of the strategy types the app can test.').slice(0, 600) } };
+}
+
 interface Proposal {
   template: string;
   name?: string;
@@ -73,14 +125,10 @@ export async function proposeStrategies(mode: Mode, cycleId: string, count: numb
       post(mode, cycleId, 'strategy', 'rejection', `Discarded invalid proposal (${p.template}): ${s.error}`, p, { aiUsed: p.aiUsed });
       continue;
     }
-    const id = newId('strat');
-    const name = (p.name || `${TEMPLATES[p.template].name} ${id.slice(-4)}`).slice(0, 80);
     const rationale = [p.hypothesis ?? '', ...s.notes].filter(Boolean).join(' | ');
-    getDb()
-      .prepare('INSERT INTO strategies(id, mode, name, template, params, status, rationale, created_by, created_at, ai_used) VALUES (?,?,?,?,?,?,?,?,?,?)')
-      .run(id, mode, name, p.template, JSON.stringify(s.params), 'proposed', rationale, p.aiUsed ? 'strategy-agent (AI)' : 'strategy-agent (rules)', now(), p.aiUsed ? 1 : 0);
-    post(mode, cycleId, 'strategy', 'proposal', `Proposed "${name}" (${p.template}): ${p.hypothesis ?? ''}`, { id, params: s.params, notes: s.notes }, { aiUsed: p.aiUsed });
-    created.push(loadStrategies(mode).find((x) => x.id === id)!);
+    const row = insertStrategy(mode, { template: p.template, params: s.params, name: p.name, rationale, createdBy: p.aiUsed ? 'strategy-agent (AI)' : 'strategy-agent (rules)', aiUsed: p.aiUsed });
+    post(mode, cycleId, 'strategy', 'proposal', `Proposed "${row.name}" (${p.template}): ${p.hypothesis ?? ''}`, { id: row.id, params: s.params, notes: s.notes }, { aiUsed: p.aiUsed });
+    created.push(row);
   }
   return created;
 }

@@ -164,3 +164,4 @@ pre { white-space: pre-wrap; word-break: break-word; font-size: 12px; background
 .steps li.done { border-color: rgba(61,220,151,.4); }
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 13px; }
 .kv dt { color: var(--muted); } .kv dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.field textarea { font-family: inherit; resize: vertical; }

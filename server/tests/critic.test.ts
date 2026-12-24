@@ -86,3 +86,41 @@ describe('weekly re-test', () => {
     expect(retestDue('paper')).toBe(false);
   });
 });
+
+describe('user strategy suggestions', () => {
+  beforeEach(() => freshDb());
+
+  it('translates a plain-English idea into a template and lists what it could not include', async () => {
+    const { interpretSuggestion } = await import('../agents/strategy.js');
+    reply({ fits: true, template: 'trend_pullback', name: 'Dip buyer', interpretation: 'Buys when RSI(3) < 20 above the 200-day average', notIncluded: ['earnings filter'], params: { trendSma: 200, rsiLen: 3, rsiEntry: 20, stopAtr: 2, targetAtr: 3, maxHoldDays: 7 } });
+    const r = await interpretSuggestion('buy dips in uptrends but not before earnings', new AiBudget(1));
+    expect(r.ok && r.data.fits && r.data.template).toBe('trend_pullback');
+    expect(r.ok && r.data.fits && r.data.notIncluded).toEqual(['earnings filter']);
+  });
+
+  it('refuses ideas that do not fit instead of faking them', async () => {
+    const { interpretSuggestion } = await import('../agents/strategy.js');
+    reply({ fits: false, explanation: 'Needs earnings data' });
+    const r = await interpretSuggestion('buy after earnings beats', new AiBudget(1));
+    expect(r.ok && r.data.fits).toBe(false);
+    reply({ fits: true, template: 'made_up', params: {} });
+    const r2 = await interpretSuggestion('something', new AiBudget(1));
+    expect(r2.ok && r2.data.fits).toBe(false);
+  });
+
+  it('a suggest cycle tests your idea with the same checks (and does not deploy one that fails)', async () => {
+    const { insertStrategy, USER_CREATOR, pendingUserSuggestions } = await import('../agents/strategy.js');
+    const bars: Record<string, ReturnType<typeof makeBars>> = {};
+    for (const s of new Set([...BASE_UNIVERSE.slice(0, 12), ...BACKTEST_BASKET, 'SPY', 'QQQ'])) bars[s] = makeBars(320, 50, 100, false);
+    setContextFactory((m) => ({ mode: m, broker: new MockBroker(m), data: new MockData(bars) }));
+    const s = insertStrategy('paper', { template: 'trend_pullback', params: { trendSma: 50, rsiLen: 2, rsiEntry: 30, stopAtr: 2, targetAtr: 3, maxHoldDays: 10 }, name: 'Mine', rationale: 'Your idea', createdBy: USER_CREATOR, aiUsed: false });
+    expect(pendingUserSuggestions('paper').length).toBe(1);
+    const r = await runCycle('paper', 'suggest', 'manual');
+    expect(r.ok, r.error).toBe(true);
+    expect(r.summary).toMatch(/your suggestions: 1 tested/);
+    const row = getDb().prepare('SELECT status, backtest_id FROM strategies WHERE id = ?').get(s.id) as { status: string; backtest_id: string | null };
+    expect(row.status).toBe('rejected'); // too few trades on smooth synthetic data
+    expect(row.backtest_id).not.toBeNull();
+    expect(pendingUserSuggestions('paper').length).toBe(0);
+  });
+});

@@ -1,14 +1,15 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { config, credentialsConfigured, isMode, MODES, type Mode } from '../config.js';
 import { audit, getDb, getSetting, parseJson } from '../db.js';
-import { aiAvailable } from '../ai/openai.js';
+import { AiBudget, aiAvailable } from '../ai/openai.js';
 import { allHealth } from '../health.js';
 import { clearSession, issueSession, loginAllowed, passwordMatches, recordLoginFailure, requireAuth } from '../auth.js';
 import { AGENTS } from '../agents/bus.js';
 import { cancelEntryOrders, cancelSellOrdersFor, submitTracked } from '../agents/execution.js';
 import { exitTrade } from '../agents/portfolio.js';
 import { accountMetrics, RETIREMENT, strategyLiveStats } from '../agents/performance.js';
-import { loadStrategies, setStrategyStatus } from '../agents/strategy.js';
+import { insertStrategy, interpretSuggestion, loadStrategies, pendingUserSuggestions, setStrategyStatus, USER_CREATOR } from '../agents/strategy.js';
+import { post } from '../agents/bus.js';
 import { BACKTEST_BASKET } from '../agents/universe.js';
 import { completedBars } from '../agents/scout.js';
 import { evaluateStrategy, QUALIFICATION, ROBUSTNESS } from '../engine/backtester.js';
@@ -358,6 +359,53 @@ export function apiRouter() {
     });
     res.json({ strategies: rows });
   });
+
+  /**
+   * Suggest a strategy: plain-English text (needs OpenAI), or a template + params picked by hand.
+   * It is queued for the strategy lab and faces exactly the same backtest, robustness and Critic checks.
+   */
+  m.post('/strategies/suggest', wrap(async (req, res) => {
+    const mode = modeOf(req);
+    ctxOrFail(mode);
+    if (pendingUserSuggestions(mode).length >= 5) return res.status(429).json({ error: 'You already have 5 ideas waiting to be tested. Wait for those results first.' });
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 600) : '';
+    let template: string;
+    let rawParams: Record<string, unknown>;
+    let name = typeof req.body?.name === 'string' ? req.body.name.slice(0, 60) : '';
+    let interpretation = '';
+    let notIncluded: string[] = [];
+    let aiUsed = false;
+    if (text) {
+      if (text.length < 10) return res.status(400).json({ error: 'Describe the idea in a sentence or two.' });
+      if (!aiAvailable()) return res.status(400).json({ error: 'Describing an idea in words needs an OpenAI key. You can still pick a strategy type and settings on the Backtesting page and send it to the lab.' });
+      const r = await interpretSuggestion(text, new AiBudget(1));
+      if (!r.ok) return res.status(502).json({ error: `The Strategy agent could not read your idea right now (${r.error}). Try again in a minute.` });
+      if (!r.data.fits) {
+        audit(mode, 'user', 'strategy_suggestion_unsupported', { text, explanation: r.data.explanation });
+        return res.json({ ok: false, explanation: r.data.explanation });
+      }
+      ({ template, params: rawParams, interpretation, notIncluded } = r.data);
+      name = name || r.data.name;
+      aiUsed = true;
+    } else {
+      template = String(req.body?.template ?? '');
+      rawParams = req.body?.params ?? {};
+    }
+    const p = sanitizeParams(template, rawParams as Record<string, number>);
+    if (!p.ok) return res.status(400).json({ error: p.error });
+    const rationale = [
+      text ? `Your idea: "${text}"` : 'Picked by you on the Backtesting page',
+      interpretation && `How the Strategy agent implemented it: ${interpretation}`,
+      notIncluded.length ? `Not included (the app cannot do this): ${notIncluded.join('; ')}` : '',
+      ...p.notes,
+    ].filter(Boolean).join(' | ');
+    const row = insertStrategy(mode, { template, params: p.params, name: name ? `${name} (yours)` : undefined, rationale, createdBy: USER_CREATOR, aiUsed });
+    post(mode, null, 'strategy', 'proposal', `You suggested "${row.name}" (${TEMPLATES[template].name}). Queued for backtesting and review.${interpretation ? ` ${interpretation}` : ''}`, { id: row.id, params: p.params, notIncluded }, { aiUsed });
+    audit(mode, 'user', 'strategy_suggested', { id: row.id, template, params: p.params, text: text || null });
+    const busy = Boolean(runningCycle(mode));
+    if (!busy) void runCycle(mode, 'suggest', 'manual');
+    res.json({ ok: true, strategy: { id: row.id, name: row.name, template, templateName: TEMPLATES[template].name, params: p.params }, interpretation, notIncluded, adjustments: p.notes, queued: busy });
+  }));
 
   m.post('/strategies/:id/retire', (req, res) => {
     const mode = modeOf(req);

@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { useApp } from '../context';
 import { usePoll } from '../hooks';
-import { Badge, Card, Empty, RunCycleButtons } from '../components/ui';
+import { Badge, Card, Empty, ErrorBox, RunCycleButtons } from '../components/ui';
 import { num, pct, signedUsd, time, tone } from '../format';
 
 const ORDER = ['deployed', 'testing', 'proposed', 'rejected', 'retired'];
@@ -26,6 +26,43 @@ export function StatsTable({ is, oos }: { is: any; oos: any }) {
   );
 }
 
+function SuggestStrategy({ onDone }: { onDone: () => void }) {
+  const { mode, status } = useApp();
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [out, setOut] = useState<any>(null);
+  const configured = status?.modes[mode].configured;
+  const ai = status?.ai?.available;
+  return (
+    <Card title="Suggest a strategy">
+      <div className="stack small">
+        <div className="muted">Describe an idea in your own words. The Strategy agent turns it into the closest of the four strategy types and tells you exactly how. Then it gets the same backtest, robustness checks and Critic review as the AI's own ideas. If it passes and a slot is free, it is deployed.</div>
+        <label className="field">
+          <textarea rows={3} maxLength={600} placeholder="e.g. Buy big tech stocks after a few red days while they're still in a long-term uptrend, sell after about a week" value={text} onChange={(e) => setText(e.target.value)} />
+        </label>
+        {!ai && <div className="warn-box">Describing ideas in words needs an OpenAI key. You can still pick a type and settings on the <Link to="/backtesting">Backtesting</Link> page and tap "Send to strategy lab".</div>}
+        <ErrorBox error={err} />
+        <button className="btn primary" disabled={busy || !configured || !ai || text.trim().length < 10} onClick={async () => {
+          setBusy(true); setErr(null); setOut(null);
+          try { const r = await api(`/${mode}/strategies/suggest`, { method: 'POST', body: { text } }); setOut(r); if (r.ok) { setText(''); onDone(); } }
+          catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+        }}>{busy ? 'Reading your idea…' : 'Suggest'}</button>
+        {out && !out.ok && <div className="warn-box"><b>The app can't test this idea as described.</b> {out.explanation}</div>}
+        {out?.ok && (
+          <div className="ok-box stack">
+            <div><b>Queued: "{out.strategy.name}"</b> ({out.strategy.templateName})</div>
+            {out.interpretation && <div>{out.interpretation}</div>}
+            {out.notIncluded?.length > 0 && <div>Not included, because the app can't do it: {out.notIncluded.join('; ')}</div>}
+            {out.adjustments?.length > 0 && <div>Adjusted to allowed ranges: {out.adjustments.join('; ')}</div>}
+            <div>{out.queued ? 'Another cycle is running; your idea will be tested right after it.' : 'Testing now. Results appear below in a minute or two.'}</div>
+          </div>
+        )}
+      </div>
+    </Card>
+  );
+}
+
 export default function Strategies() {
   const { mode, status, reloadStatus } = useApp();
   const res = usePoll<{ strategies: any[] }>(`/${mode}/strategies`, 20_000);
@@ -35,6 +72,7 @@ export default function Strategies() {
   const Q = tpl.data?.qualification;
   return (
     <>
+      <SuggestStrategy onDone={res.reload} />
       <Card title="Strategy lab" right={status?.modes[mode].configured && <RunCycleButtons mode={mode} kinds={['develop']} onStarted={reloadStatus} />}>
         <div className="small muted stack">
           <div>The Strategy agent proposes rules from four templates (trend pullback, volume breakout, moving-average crossover, momentum). The Backtesting agent tests each on ~{4} years of daily data for 30 large companies, with slippage and fees. The last 30% of the period is held out as <b>out-of-sample</b> data that the rules never saw.</div>
@@ -44,7 +82,7 @@ export default function Strategies() {
       </Card>
       {!list.length && <Empty>No strategies yet. Run the strategy lab.</Empty>}
       {list.map((s) => (
-        <Card key={s.id} title={<span className="row wrap">{s.name} <Badge kind={s.status}>{s.status}</Badge>{s.ai_used ? <Badge kind="ai">AI-designed</Badge> : <Badge>rule-generated</Badge>}</span>}
+        <Card key={s.id} title={<span className="row wrap">{s.name} <Badge kind={s.status}>{s.status}</Badge>{s.created_by === 'you' ? <Badge kind="ai">your idea</Badge> : s.ai_used ? <Badge kind="ai">AI-designed</Badge> : <Badge>rule-generated</Badge>}</span>}
           right={<button className="btn sm ghost" onClick={() => setOpen(open === s.id ? null : s.id)}>{open === s.id ? 'Less' : 'Details'}</button>}>
           <div className="small stack">
             <div className="muted">{s.templateName} · created {time(s.created_at)}{s.deployed_at ? ` · deployed ${time(s.deployed_at)}` : ''}{s.retired_at ? ` · retired ${time(s.retired_at)}` : ''}</div>

@@ -68,6 +68,7 @@ export default function Backtesting() {
   const [adhoc, setAdhoc] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [sent, setSent] = useState<string | null>(null);
   const t = (tpl.data?.templates ?? []).find((x: any) => x.id === template);
   useEffect(() => {
     if (!t) return;
@@ -78,7 +79,7 @@ export default function Backtesting() {
     <>
       <Card title="Run your own backtest">
         <div className="stack">
-          <div className="muted small">Test a rule set on the same 30-stock basket, cost model and in/out-of-sample split the agents use. Manual backtests are for learning: they are never deployed automatically.</div>
+          <div className="muted small">Test a rule set on the same 30-stock basket, cost model and in/out-of-sample split the agents use. This only shows results. To have it reviewed and possibly deployed, tap "Send to strategy lab" after the test.</div>
           <label className="field"><span>Strategy template</span>
             <select value={template} onChange={(e) => setTemplate(e.target.value)}>
               {(tpl.data?.templates ?? []).map((x: any) => <option key={x.id} value={x.id}>{x.name}</option>)}
@@ -95,12 +96,22 @@ export default function Backtesting() {
           </div>
           <ErrorBox error={err} />
           <button className="btn primary" disabled={busy || !status?.modes[mode].configured} onClick={async () => {
-            setBusy(true); setErr(null); setAdhoc(null);
+            setBusy(true); setErr(null); setAdhoc(null); setSent(null);
             try { setAdhoc(await api(`/${mode}/backtests/adhoc`, { method: 'POST', body: { template, params: Object.fromEntries(Object.entries(form).map(([k, v]) => [k, Number(v)])) } })); }
             catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
           }}>{busy ? 'Downloading history & testing… (can take ~30s)' : 'Run backtest'}</button>
           {!status?.modes[mode].configured && <div className="muted small">Requires Alpaca keys (used to download historical prices).</div>}
-          {adhoc && (<>{adhoc.notes?.length > 0 && <div className="warn-box">{adhoc.notes.join('; ')}</div>}<Result r={adhoc.result} /></>)}
+          {adhoc && (<>{adhoc.notes?.length > 0 && <div className="warn-box">{adhoc.notes.join('; ')}</div>}<Result r={adhoc.result} />
+            {sent ? <div className="ok-box">{sent}</div> : (
+              <button className="btn" onClick={async () => {
+                setErr(null);
+                try {
+                  const r = await api(`/${mode}/strategies/suggest`, { method: 'POST', body: { template, params: adhoc.params } });
+                  setSent(`Sent "${r.strategy.name}" to the strategy lab. It gets the full checks plus the Critic review; see the Strategies page for the result.`);
+                } catch (e) { setErr((e as Error).message); }
+              }}>Send to strategy lab (can be deployed if it passes)</button>
+            )}
+          </>)}
         </div>
       </Card>
 
