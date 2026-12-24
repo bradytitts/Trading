@@ -25,6 +25,7 @@ function setup(mode: 'paper' | 'live' = 'paper') {
 function deployStrategy(mode: 'paper' | 'live') {
   getDb().prepare("INSERT INTO strategies(id, mode, name, template, params, status, created_by, created_at) VALUES (?,?,?,?,?, 'deployed', 'test', datetime('now'))")
     .run(`s_${mode}`, mode, 'Test pullback', 'trend_pullback', JSON.stringify({ trendSma: 50, rsiLen: 2, rsiEntry: 30, stopAtr: 2, targetAtr: 3, maxHoldDays: 10 }));
+  setSetting(`${mode}.lastRetestAt`, new Date().toISOString()); // just tested
 }
 
 describe('mode separation', () => {

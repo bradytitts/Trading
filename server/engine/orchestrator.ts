@@ -128,8 +128,8 @@ export async function runCycle(mode: Mode, kind: CycleKind, trigger: 'schedule' 
     const lastDev = getSetting<string | null>(`${mode}.lastDevelopAt`, null);
     const devDue = !lastDev || Date.now() - Date.parse(lastDev) > eng.strategyRefreshHours * 3600_000;
     if (kind === 'develop' || (kind === 'full' && deployed.length < eng.targetDeployedStrategies && devDue)) {
-      const d = await developStrategies(ctx, cycleId, budget);
-      summary.push(`strategy lab: ${d.tested} tested, ${d.deployed} deployed`);
+      const d = await developStrategies(ctx, cycleId, budget, { forceRetest: kind === 'develop' && trigger === 'manual' });
+      summary.push(`strategy lab: ${d.retested ? `${d.retested} re-tested, ${d.retired} retired, ` : ''}${d.tested} tested, ${d.deployed} deployed`);
     }
 
     // ---- New entries ----
@@ -158,18 +158,48 @@ export async function runCycle(mode: Mode, kind: CycleKind, trigger: 'schedule' 
   }
 }
 
-async function developStrategies(ctx: ModeContext, cycleId: string, budget: AiBudget) {
+/** Deployed strategies are re-tested on fresh data at least this often. */
+export const RETEST_DAYS = 7;
+export function retestDue(mode: Mode) {
+  return since(getSetting<string | null>(`${mode}.lastRetestAt`, null)) >= RETEST_DAYS * 86_400_000;
+}
+
+async function developStrategies(ctx: ModeContext, cycleId: string, budget: AiBudget, opts: { forceRetest?: boolean } = {}) {
   const mode = ctx.mode;
   const eng = getEngineSettings(mode);
   setSetting(`${mode}.lastDevelopAt`, now());
-  const deployed = loadStrategies(mode, 'deployed');
-  const slots = Math.max(0, eng.targetDeployedStrategies - deployed.length);
-  const proposals = await proposeStrategies(mode, cycleId, Math.max(2, Math.min(4, slots + 1)), budget);
-  if (!proposals.length) return { tested: 0, deployed: 0 };
   const start = new Date(Date.now() - (eng.backtestYears + 1) * 365 * 86_400_000);
   const raw = await ctx.data.getDailyBars(BACKTEST_BASKET, start);
   const bars = Object.fromEntries(Object.entries(raw).map(([s, b]) => [s, completedBars(b)]));
   const costs = { slippageBps: eng.slippageBps, commissionPerShare: eng.commissionPerShare, secFeeRate: 0.0000278 };
+
+  // ---- Weekly re-test: deployed strategies must keep passing on the latest data ----
+  let retested = 0;
+  let retired = 0;
+  const current = loadStrategies(mode, 'deployed');
+  if (current.length && (opts.forceRetest || retestDue(mode))) {
+    setSetting(`${mode}.lastRetestAt`, now());
+    for (const s of current) {
+      const { id, result } = backtestStrategy(mode, cycleId, s, bars, costs);
+      retested++;
+      const fails = [...result.reasons, ...result.overfitWarnings];
+      if (fails.length) {
+        setStrategyStatus(mode, s.id, 'retired', `Failed weekly re-test on fresh data: ${fails.join('; ')}`, { backtestId: id });
+        post(mode, cycleId, 'critic', 'rejection', `Retired "${s.name}": it no longer passes on fresh data (${fails.join('; ')}). Open positions keep their stops and exit normally.`, { strategyId: s.id, reasons: fails });
+        audit(mode, 'strategy-lab', 'strategy_retired_retest', { strategyId: s.id, backtestId: id, reasons: fails });
+        retired++;
+      } else {
+        post(mode, cycleId, 'critic', 'approval', `"${s.name}" still passes on fresh data (out-of-sample PF ${result.outSample.profitFactor.toFixed(2)}, ${result.outSample.trades} trades). Stays deployed.`, { strategyId: s.id });
+        getDb().prepare('UPDATE strategies SET backtest_id = ? WHERE id = ? AND mode = ?').run(id, s.id, mode);
+      }
+    }
+  }
+
+  // ---- New ideas: fill free slots; when full, still test a couple as a check on the lab ----
+  const deployed = loadStrategies(mode, 'deployed');
+  const slots = Math.max(0, eng.targetDeployedStrategies - deployed.length);
+  const proposals = await proposeStrategies(mode, cycleId, Math.max(2, Math.min(4, slots + 1)), budget);
+  if (!proposals.length) return { retested, retired, tested: 0, deployed: 0 };
   let deployedNow = 0;
   for (const s of proposals) {
     setStrategyStatus(mode, s.id, 'testing', 'backtesting');
@@ -183,7 +213,7 @@ async function developStrategies(ctx: ModeContext, cycleId: string, budget: AiBu
       setStrategyStatus(mode, s.id, 'rejected', verdict.approve ? 'Qualified but no deployment slot available' : verdict.reasons.join('; '), { backtestId: id });
     }
   }
-  return { tested: proposals.length, deployed: deployedNow };
+  return { retested, retired, tested: proposals.length, deployed: deployedNow };
 }
 
 async function seekEntries(ctx: ModeContext, cycleId: string, marketOpen: boolean, budget: AiBudget, riskState: RiskState): Promise<string> {
@@ -337,7 +367,7 @@ export async function schedulerTick() {
     const deployed = loadStrategies(mode, 'deployed').length;
     if (open && since(lastFull) >= eng.scanIntervalMin * 60_000) {
       void runCycle(mode, 'full');
-    } else if (!open && deployed < eng.targetDeployedStrategies && since(lastDev) >= eng.strategyRefreshHours * 3600_000) {
+    } else if (!open && ((deployed < eng.targetDeployedStrategies && since(lastDev) >= eng.strategyRefreshHours * 3600_000) || (deployed > 0 && retestDue(mode)))) {
       void runCycle(mode, 'develop');
     } else if (since(lastMon) >= (open ? eng.monitorIntervalMin : 60) * 60_000 && since(lastFull) >= eng.monitorIntervalMin * 60_000) {
       void runCycle(mode, 'monitor');
