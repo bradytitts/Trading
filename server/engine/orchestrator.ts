@@ -12,7 +12,7 @@ import { reviewPositions } from '../agents/portfolio.js';
 import { logRisk, logRiskEvent } from '../agents/riskAgent.js';
 import { submitTracked, OPEN_LIKE, type OrderRow } from '../agents/execution.js';
 import { runPerformanceReview } from '../agents/performance.js';
-import { BACKTEST_BASKET } from '../agents/universe.js';
+import { BACKTEST_BASKET, PAIR_SYMBOLS, PARTNER } from '../agents/universe.js';
 import { completedBars } from '../agents/scout.js';
 import { getContext, type ModeContext } from './context.js';
 import { reconcile } from './reconcile.js';
@@ -20,7 +20,7 @@ import { assessAccount, evaluateOrder, sizePosition, type RiskState } from './ri
 import {
   getEngineSettings, getLimits, getLiveActivation, getPeakEquity, isHalted, liveOrderGate, setEmergency, setRiskHalt, tradingDayET, updatePeakEquity,
 } from './state.js';
-import { latestSignal } from './strategies.js';
+import { latestSignal, TEMPLATES } from './strategies.js';
 import { returnCorrelation } from './indicators.js';
 import { createTrade, updateTrade } from './trades.js';
 
@@ -170,7 +170,7 @@ export function retestDue(mode: Mode) {
 async function labData(ctx: ModeContext) {
   const eng = getEngineSettings(ctx.mode);
   const start = new Date(Date.now() - (eng.backtestYears + 1) * 365 * 86_400_000);
-  const raw = await ctx.data.getDailyBars(BACKTEST_BASKET, start);
+  const raw = await ctx.data.getDailyBars([...new Set([...BACKTEST_BASKET, ...PAIR_SYMBOLS])], start);
   const bars = Object.fromEntries(Object.entries(raw).map(([s, b]) => [s, completedBars(b)]));
   const costs = { slippageBps: eng.slippageBps, commissionPerShare: eng.commissionPerShare, secFeeRate: 0.0000278 };
   return { bars, costs };
@@ -280,10 +280,14 @@ async function seekEntries(ctx: ModeContext, cycleId: string, marketOpen: boolea
   }
   const held = new Set([...riskState.positions.map((p) => p.symbol), ...riskState.openOrderSymbols]);
   const signals: { symbol: string; strategyId: string; atr: number; score: number }[] = [];
-  for (const c of scan.candidates.slice(0, 40)) {
+  // Top-ranked candidates, plus every pair stock that passed the filters (a pairs laggard is
+  // by definition not a top-momentum name).
+  for (const c of scan.candidates.filter((x, i) => i < 40 || PARTNER[x.symbol])) {
     if (held.has(c.symbol)) continue;
     for (const s of strategies) {
-      const sig = latestSignal(s.template, s.params, scan.bars[c.symbol]);
+      const tu = TEMPLATES[s.template]?.universe;
+      if (tu && !tu.includes(c.symbol)) continue;
+      const sig = latestSignal(s.template, s.params, scan.bars[c.symbol], PARTNER[c.symbol] ? scan.bars[PARTNER[c.symbol]] : undefined);
       if (sig.signal && sig.atr) {
         signals.push({ symbol: c.symbol, strategyId: s.id, atr: sig.atr, score: c.score });
         break; // one strategy per symbol

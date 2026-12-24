@@ -37,7 +37,7 @@ function SuggestStrategy({ onDone }: { onDone: () => void }) {
   return (
     <Card title="Suggest a strategy">
       <div className="stack small">
-        <div className="muted">Describe an idea in your own words. The Strategy agent turns it into the closest of the four strategy types and tells you exactly how. Then it gets the same backtest, robustness checks and Critic review as the AI's own ideas. If it passes and a slot is free, it is deployed.</div>
+        <div className="muted">Describe an idea in your own words. The Strategy agent turns it into the closest of the five strategy types and tells you exactly how. Then it gets the same backtest, robustness checks and Critic review as the AI's own ideas. If it passes and a slot is free, it is deployed.</div>
         <label className="field">
           <textarea rows={3} maxLength={600} placeholder="e.g. Buy big tech stocks after a few red days while they're still in a long-term uptrend, sell after about a week" value={text} onChange={(e) => setText(e.target.value)} />
         </label>
@@ -75,7 +75,7 @@ export default function Strategies() {
       <SuggestStrategy onDone={res.reload} />
       <Card title="Strategy lab" right={status?.modes[mode].configured && <RunCycleButtons mode={mode} kinds={['develop']} onStarted={reloadStatus} />}>
         <div className="small muted stack">
-          <div>The Strategy agent proposes rules from four templates (trend pullback, volume breakout, moving-average crossover, momentum). The Backtesting agent tests each on ~{4} years of daily data for 30 large companies, with slippage and fees. The last 30% of the period is held out as <b>out-of-sample</b> data that the rules never saw.</div>
+          <div>The Strategy agent proposes rules from five templates (trend pullback, volume breakout, moving-average crossover, momentum, and long-only pairs reversion). The Backtesting agent tests each on ~{4} years of daily data for 30 large companies (pairs: 13 fixed pairs of similar companies such as KO/PEP and V/MA), with slippage and fees. The last 30% of the period is held out as <b>out-of-sample</b> data that the rules never saw.</div>
           {Q && <div>A strategy is deployed only if out-of-sample it has ≥{Q.minOosTrades} trades, profit factor ≥{Q.minOosProfitFactor}, expectancy ≥{Q.minOosExpectancyPct}% per trade after costs, drawdown ≤{Q.maxOosDrawdownPct}%, stays profitable in at least {tpl.data?.robustness?.minProfitablePeriods ?? 2} of {tpl.data?.robustness?.periods ?? 3} separate out-of-sample periods, keeps working when each setting is nudged ±20%, and the Critic agent approves. Strategies are retired automatically if live results deteriorate.</div>}
           <div className="warn-box">Backtests are not proof of future profits. Many ideas fail; finding none that qualify is a normal, safe outcome.</div>
         </div>

@@ -1,9 +1,12 @@
-import { getDb } from '../db.js';
+import { getDb, parseJson } from '../db.js';
 import { askJson, type AiBudget } from '../ai/openai.js';
 import type { Position } from '../broker/types.js';
 import type { ModeContext } from '../engine/context.js';
 import { evaluateOrder, type RiskState } from '../engine/riskEngine.js';
 import { trailingStop } from '../engine/backtester.js';
+import { latestExitSignal, TEMPLATES } from '../engine/strategies.js';
+import { PARTNER } from './universe.js';
+import { completedBars } from './scout.js';
 import { getLimits } from '../engine/state.js';
 import { tradesByStatus, updateTrade, type TradeRow } from '../engine/trades.js';
 import { post } from './bus.js';
@@ -84,6 +87,25 @@ export async function reviewPositions(ctx: ModeContext, cycleId: string, riskSta
         if (r.ok) exits++;
       }
       continue;
+    }
+    // Strategy's own exit rule (e.g. pairs: the gap to the partner stock has closed).
+    if (t.strategy_id) {
+      const strat = getDb().prepare('SELECT template, params FROM strategies WHERE id = ? AND mode = ?').get(t.strategy_id, mode) as { template: string; params: string } | undefined;
+      const tpl = strat ? TEMPLATES[strat.template] : undefined;
+      if (strat && tpl?.exitSignals) {
+        try {
+          const partner = tpl.needsPeer ? PARTNER[t.symbol] : undefined;
+          const raw = await ctx.data.getDailyBars(partner ? [t.symbol, partner] : [t.symbol], new Date(Date.now() - 400 * 86_400_000));
+          const fire = latestExitSignal(strat.template, parseJson(strat.params, {}), completedBars(raw[t.symbol] ?? []), partner ? completedBars(raw[partner] ?? []) : undefined);
+          if (fire) {
+            const r = await exitTrade(ctx, cycleId, t, `strategy exit rule: ${tpl.needsPeer ? `gap to ${partner} has closed` : 'exit condition met'}`, riskState);
+            if (r.ok) exits++;
+            continue;
+          }
+        } catch (e) {
+          post(mode, cycleId, 'portfolio', 'warning', `${t.symbol}: could not check the strategy exit rule (${(e as Error).message}); stop and target stay in place`, {}, { symbol: t.symbol });
+        }
+      }
     }
     // Trailing stop (same rule the backtester simulates): once the trade is up 1R, the stop
     // follows the highest price seen at a distance of 1R. First step = breakeven. Stops only move UP.

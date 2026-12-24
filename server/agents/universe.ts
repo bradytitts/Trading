@@ -18,3 +18,14 @@ export const BACKTEST_BASKET = [
 ];
 
 export const MARKET_PROXIES = ['SPY', 'QQQ'];
+
+/**
+ * Fixed pairs of same-industry companies for the pairs (relative value) strategy, chosen in
+ * advance by business similarity, not by recent performance. Each symbol has one partner.
+ */
+export const PAIRS: [string, string][] = [
+  ['KO', 'PEP'], ['V', 'MA'], ['HD', 'LOW'], ['XOM', 'CVX'], ['JPM', 'BAC'], ['GS', 'MS'], ['DUK', 'SO'],
+  ['T', 'VZ'], ['MRK', 'PFE'], ['LMT', 'RTX'], ['CAT', 'DE'], ['WMT', 'TGT'], ['QCOM', 'TXN'],
+];
+export const PARTNER: Record<string, string> = Object.fromEntries(PAIRS.flatMap(([a, b]) => [[a, b], [b, a]]));
+export const PAIR_SYMBOLS = PAIRS.flat();

@@ -1,5 +1,6 @@
 import type { Bar } from '../broker/types.js';
 import { atrSeries, rsiSeries, smaSeries } from './indicators.js';
+import { BACKTEST_BASKET, PAIR_SYMBOLS } from '../agents/universe.js';
 
 export interface ParamSpec {
   min: number;
@@ -14,7 +15,58 @@ export interface StrategyTemplate {
   description: string;
   params: Record<string, ParamSpec>;
   /** Returns entry signal per bar (evaluated at the bar's close; entry next open). */
-  signals(bars: Bar[], p: Record<string, number>): boolean[];
+  signals(bars: Bar[], p: Record<string, number>, peer?: Bar[]): boolean[];
+  /** Optional strategy exit signal per bar (evaluated at the close; exit next open). */
+  exitSignals?(bars: Bar[], p: Record<string, number>, peer?: Bar[]): boolean[];
+  /** If set, the strategy can only trade (and is only backtested on) these symbols. */
+  universe?: string[];
+  /** Pair strategies need the partner stock's bars. */
+  needsPeer?: boolean;
+}
+
+/**
+ * Pairs statistics: z-score of log(price / partner price) vs its own rolling mean, and the
+ * rolling correlation of daily returns. Uses only data up to each bar (no look-ahead).
+ * Bars without a same-date partner bar get null.
+ */
+export function pairSeries(bars: Bar[], peer: Bar[], lookback: number) {
+  const pc = new Map(peer.map((b) => [b.t.slice(0, 10), b.c]));
+  const ratio: (number | null)[] = bars.map((b) => {
+    const q = pc.get(b.t.slice(0, 10));
+    return q && q > 0 && b.c > 0 ? Math.log(b.c / q) : null;
+  });
+  const z: (number | null)[] = new Array(bars.length).fill(null);
+  const corr: (number | null)[] = new Array(bars.length).fill(null);
+  for (let i = lookback; i < bars.length; i++) {
+    const w = ratio.slice(i - lookback + 1, i + 1);
+    if (w.some((x) => x === null)) continue;
+    const xs = w as number[];
+    const m = xs.reduce((a, b) => a + b, 0) / xs.length;
+    const sd = Math.sqrt(xs.reduce((a, b) => a + (b - m) ** 2, 0) / (xs.length - 1));
+    if (sd > 0) z[i] = (xs[xs.length - 1] - m) / sd;
+    // correlation of daily returns over the window
+    const ra: number[] = [];
+    const rb: number[] = [];
+    for (let k = i - lookback + 1; k <= i; k++) {
+      const a0 = bars[k - 1]?.c, a1 = bars[k].c;
+      const b0 = pc.get(bars[k - 1]?.t.slice(0, 10) ?? ''), b1 = pc.get(bars[k].t.slice(0, 10));
+      if (a0 && b0 && b1) {
+        ra.push(a1 / a0 - 1);
+        rb.push(b1 / b0 - 1);
+      }
+    }
+    if (ra.length >= 10) {
+      const ma = ra.reduce((a, b) => a + b, 0) / ra.length, mb = rb.reduce((a, b) => a + b, 0) / rb.length;
+      let num = 0, da = 0, db = 0;
+      for (let k = 0; k < ra.length; k++) {
+        num += (ra[k] - ma) * (rb[k] - mb);
+        da += (ra[k] - ma) ** 2;
+        db += (rb[k] - mb) ** 2;
+      }
+      if (da > 0 && db > 0) corr[i] = num / Math.sqrt(da * db);
+    }
+  }
+  return { z, corr };
 }
 
 const EXIT_PARAMS: Record<string, ParamSpec> = {
@@ -105,6 +157,32 @@ export const TEMPLATES: Record<string, StrategyTemplate> = {
       return out;
     },
   },
+  pairs_reversion: {
+    id: 'pairs_reversion',
+    name: 'Pairs reversion (long-only)',
+    description:
+      'Statistical-arbitrage style, long side only: for fixed pairs of similar companies (e.g. KO/PEP, V/MA), buy the stock that has fallen unusually far behind its partner (price-ratio z-score), while the two still move together. Exit when the gap closes. It does NOT short the partner, so it is not market-neutral.',
+    universe: PAIR_SYMBOLS,
+    needsPeer: true,
+    params: {
+      lookback: { min: 20, max: 120, int: true, description: 'Days used to measure the normal price ratio' },
+      zEntry: { min: 1.5, max: 3.5, int: false, description: 'Buy when the stock is this many standard deviations behind its partner' },
+      zExit: { min: 0, max: 1, int: false, description: 'Exit when the gap has closed to within this many standard deviations' },
+      minCorr: { min: 0.3, max: 0.9, int: false, description: 'Only trade if daily returns are still at least this correlated' },
+      ...EXIT_PARAMS,
+    },
+    signals(bars, p, peer) {
+      if (!peer?.length) return bars.map(() => false);
+      const { z, corr } = pairSeries(bars, peer, p.lookback);
+      // Fire on the day the gap first crosses the threshold, not every day it stays wide.
+      return bars.map((_, i) => i > 0 && z[i] !== null && corr[i] !== null && (z[i] as number) <= -p.zEntry && (z[i - 1] === null || (z[i - 1] as number) > -p.zEntry) && (corr[i] as number) >= p.minCorr);
+    },
+    exitSignals(bars, p, peer) {
+      if (!peer?.length) return bars.map(() => false);
+      const { z } = pairSeries(bars, peer, p.lookback);
+      return z.map((v) => v !== null && v >= -p.zExit);
+    },
+  },
 };
 
 /** Validate and clamp AI-proposed parameters into the allowed ranges. Unknown keys are dropped. */
@@ -139,10 +217,31 @@ export function randomParams(templateId: string, rnd: () => number = Math.random
   return s.ok ? s.params : raw;
 }
 
-/** Whether the strategy signals an entry on the most recent completed bar. */
-export function latestSignal(templateId: string, params: Record<string, number>, bars: Bar[]): { signal: boolean; atr: number | null; close: number } {
+/** Symbols a template is backtested on: its own universe, otherwise the fixed backtest basket. */
+export function backtestSymbols(templateId: string): string[] {
+  return TEMPLATES[templateId]?.universe ?? BACKTEST_BASKET;
+}
+
+/** Restrict downloaded lab data to the template's backtest symbols (if those are present). */
+export function barsForTemplate<T>(templateId: string, bars: Record<string, T>): Record<string, T> {
+  const want = new Set(backtestSymbols(templateId));
+  const picked = Object.fromEntries(Object.entries(bars).filter(([s]) => want.has(s)));
+  return Object.keys(picked).length ? picked : bars;
+}
+
+/** Whether the strategy's own exit rule fires on the most recent completed bar (null = no such rule / no data). */
+export function latestExitSignal(templateId: string, params: Record<string, number>, bars: Bar[], peer?: Bar[]): boolean | null {
   const t = TEMPLATES[templateId];
-  const sig = t.signals(bars, params);
+  if (!t?.exitSignals || !bars.length) return null;
+  if (t.needsPeer && (!peer?.length || peer.at(-1)!.t.slice(0, 10) !== bars.at(-1)!.t.slice(0, 10))) return null;
+  return Boolean(t.exitSignals(bars, params, peer).at(-1));
+}
+
+/** Whether the strategy signals an entry on the most recent completed bar. */
+export function latestSignal(templateId: string, params: Record<string, number>, bars: Bar[], peer?: Bar[]): { signal: boolean; atr: number | null; close: number } {
+  const t = TEMPLATES[templateId];
+  if (t.needsPeer && (!peer?.length || peer.at(-1)!.t.slice(0, 10) !== bars.at(-1)!.t.slice(0, 10))) return { signal: false, atr: null, close: bars[bars.length - 1].c };
+  const sig = t.signals(bars, params, peer);
   const atr = atrSeries(bars, 14);
   const i = bars.length - 1;
   return { signal: Boolean(sig[i]), atr: atr[i], close: bars[i].c };

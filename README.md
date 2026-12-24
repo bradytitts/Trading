@@ -105,7 +105,7 @@ Live orders are blocked again automatically if you change live risk limits, swap
 |---|---|---|
 | Scout | Scans ~90 large caps plus Alpaca's most-active stocks; filters by price, liquidity and history; ranks them and measures the market regime | Deterministic |
 | Research | Studies technicals, trend, volume and recent news for signalled stocks | OpenAI (rules fallback) |
-| Strategy | Proposes rule sets from 4 templates within fixed parameter ranges | OpenAI (random-variant fallback) |
+| Strategy | Proposes rule sets from 5 templates (incl. long-only pairs reversion) within fixed parameter ranges | OpenAI (random-variant fallback) |
 | Backtesting | Tests on ~4 years of daily data for 30 stocks with slippage and fees; last 30% held out as out-of-sample | Deterministic |
 | Critic | Rejects weak trades and overfit strategies; can only reduce position size | OpenAI plus hard rules |
 | Portfolio Manager | Sizing, time stops, moving stops to breakeven, re-reviewing positions | Deterministic plus optional AI exit review |
@@ -119,6 +119,7 @@ Live orders are blocked again automatically if you change live risk limits, swap
 - *Correlation filter*: a new buy is skipped if its last 60 days of returns are more than 80% correlated with a stock already held (adjustable in Settings), so one move can't hit several positions at once.
 - *Weekly re-test*: about once a week (when the market is closed), every deployed strategy is re-run on fresh data with all the checks above. One that no longer passes is retired; its open positions keep their stops and exit normally. Tapping "Run strategy lab" also runs the re-test.
 - *Your own ideas*: on the Strategies page, "Suggest a strategy" lets you describe an idea in plain English (needs OpenAI). The Strategy agent maps it to the closest strategy type, says exactly how and what it left out, and refuses ideas the app cannot trade. Without OpenAI, pick a type and settings on the Backtesting page and tap "Send to strategy lab". Your ideas face the same tests and Critic as the AI's.
+- *Pairs reversion (long-only statistical arbitrage)*: for 13 fixed pairs of similar companies (KO/PEP, V/MA, HD/LOW, XOM/CVX, ...), buys the stock that has fallen unusually far behind its partner while the two still move together, and sells when the gap closes. It never shorts the partner, so unlike classic stat-arb it is **not** protected from market-wide drops.
 - *Calibrated Critic*: the automated tests decide whether a strategy qualifies. The AI Critic then looks for problems they could miss, and can block a strategy or trade only for a *critical* issue backed by specific numbers. Generic doubts ("markets can change") are logged as notes, and specific concerns about a trade shrink its size instead of blocking it.
 
 **Reliability:** deterministic client order IDs plus a unique database constraint prevent duplicate orders. After a network error the app looks the order up instead of resending it. Each cycle reconciles local records against Alpaca. Interrupted cycles are flagged on restart. Paper and live use separate credentials, endpoints, database rows and settings, and each cycle checks that the account number matches the mode.

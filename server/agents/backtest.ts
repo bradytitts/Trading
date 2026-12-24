@@ -2,13 +2,13 @@ import { getDb, newId, now } from '../db.js';
 import type { Mode } from '../config.js';
 import type { Bar } from '../broker/types.js';
 import { evaluateStrategy, type BacktestResult, type Costs } from '../engine/backtester.js';
-import { sanitizeParams } from '../engine/strategies.js';
+import { barsForTemplate, sanitizeParams } from '../engine/strategies.js';
 import { post } from './bus.js';
 import type { StrategyRow } from './strategy.js';
 
 /** Backtesting Agent: deterministic simulation; it does not use AI. */
 export function backtestStrategy(mode: Mode, cycleId: string | null, s: StrategyRow, bars: Record<string, Bar[]>, costs: Costs): { id: string; result: BacktestResult } {
-  const result = evaluateStrategy(s.template, s.params, bars, costs, (raw) => {
+  const result = evaluateStrategy(s.template, s.params, barsForTemplate(s.template, bars), costs, (raw) => {
     const r = sanitizeParams(s.template, raw);
     return r.ok ? r.params : null;
   });

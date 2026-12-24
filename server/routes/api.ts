@@ -10,7 +10,6 @@ import { exitTrade } from '../agents/portfolio.js';
 import { accountMetrics, RETIREMENT, strategyLiveStats } from '../agents/performance.js';
 import { insertStrategy, interpretSuggestion, loadStrategies, pendingUserSuggestions, setStrategyStatus, USER_CREATOR } from '../agents/strategy.js';
 import { post } from '../agents/bus.js';
-import { BACKTEST_BASKET } from '../agents/universe.js';
 import { completedBars } from '../agents/scout.js';
 import { evaluateStrategy, QUALIFICATION, ROBUSTNESS } from '../engine/backtester.js';
 import { getContext } from '../engine/context.js';
@@ -20,7 +19,7 @@ import {
   clearRiskHalt, getEngineSettings, getHalt, getLimits, getLiveActivation, getPeakEquity, keyFingerprint, LIMIT_BOUNDS, ENGINE_BOUNDS, limitsHash,
   liveOrderGate, resetPeakEquity, setEmergency, setEngineSettings, setLimitsByHuman, setLiveActivation, validateLimits,
 } from '../engine/state.js';
-import { sanitizeParams, TEMPLATES } from '../engine/strategies.js';
+import { backtestSymbols, sanitizeParams, TEMPLATES } from '../engine/strategies.js';
 import { tradesByStatus, type TradeRow } from '../engine/trades.js';
 
 type H = (req: Request, res: Response) => Promise<unknown> | unknown;
@@ -436,7 +435,7 @@ export function apiRouter() {
     if (!p.ok) return res.status(400).json({ error: p.error });
     const eng = getEngineSettings(mode);
     const start = new Date(Date.now() - (eng.backtestYears + 1) * 365 * 86_400_000);
-    const raw = await ctx.data.getDailyBars(BACKTEST_BASKET, start);
+    const raw = await ctx.data.getDailyBars(backtestSymbols(tpl), start);
     const bars = Object.fromEntries(Object.entries(raw).map(([s, b]) => [s, completedBars(b)]));
     const result = evaluateStrategy(tpl, p.params, bars, { slippageBps: eng.slippageBps, commissionPerShare: eng.commissionPerShare, secFeeRate: 0.0000278 }, (raw) => {
       const r = sanitizeParams(tpl, raw);

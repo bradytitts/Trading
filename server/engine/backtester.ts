@@ -1,6 +1,7 @@
 import type { Bar } from '../broker/types.js';
 import { atrSeries } from './indicators.js';
 import { TEMPLATES } from './strategies.js';
+import { PARTNER } from '../agents/universe.js';
 
 export interface Costs {
   slippageBps: number; // applied to every fill, against us
@@ -16,7 +17,7 @@ export interface BtTrade {
   exit: number;
   ret: number; // net return incl. costs
   bars: number;
-  reason: 'stop' | 'trail' | 'target' | 'time' | 'end';
+  reason: 'stop' | 'trail' | 'target' | 'time' | 'signal' | 'end';
 }
 
 export interface SegmentStats {
@@ -79,9 +80,10 @@ export function trailingStop(highWater: number, riskPerShare: number) {
 /** Per-trade capital fraction used to build the illustrative equity curve. */
 const ALLOCATION = 0.1;
 
-function simulateSymbol(symbol: string, bars: Bar[], templateId: string, p: Record<string, number>, costs: Costs): BtTrade[] {
+function simulateSymbol(symbol: string, bars: Bar[], templateId: string, p: Record<string, number>, costs: Costs, peer?: Bar[]): BtTrade[] {
   const t = TEMPLATES[templateId];
-  const sig = t.signals(bars, p);
+  const sig = t.signals(bars, p, peer);
+  const exitSig = t.exitSignals?.(bars, p, peer) ?? null;
   const atr = atrSeries(bars, 14);
   const trades: BtTrade[] = [];
   const slip = costs.slippageBps / 10_000;
@@ -105,6 +107,12 @@ function simulateSymbol(symbol: string, bars: Bar[], templateId: string, p: Reco
     let j = e;
     for (; j < bars.length; j++) {
       const b = bars[j];
+      // Strategy exit rule fired at the previous close -> exit at this open (no look-ahead).
+      if (exitSig && j > e && exitSig[j - 1]) {
+        exit = b.o;
+        reason = 'signal';
+        break;
+      }
       const stopReason = stop > initialStop ? 'trail' : 'stop';
       if (j > e && b.o <= stop) {
         exit = b.o; // gapped through the stop
@@ -190,7 +198,8 @@ export function segmentStats(trades: BtTrade[]): { stats: SegmentStats; curve: {
  * together with overfitting checks against the in-sample results.
  */
 export function runBacktest(templateId: string, params: Record<string, number>, barsBySymbol: Record<string, Bar[]>, costs: Costs, oosFraction = 0.3): BacktestResult {
-  const symbols = Object.keys(barsBySymbol).filter((s) => barsBySymbol[s].length > 260);
+  const tpl = TEMPLATES[templateId];
+  const symbols = Object.keys(barsBySymbol).filter((s) => barsBySymbol[s].length > 260 && (!tpl.universe || tpl.universe.includes(s)) && (!tpl.needsPeer || barsBySymbol[PARTNER[s]]?.length));
   const allDates = symbols.flatMap((s) => [barsBySymbol[s][0].t, barsBySymbol[s][barsBySymbol[s].length - 1].t]).sort();
   const start = allDates[0] ?? null;
   const end = allDates[allDates.length - 1] ?? null;
@@ -201,7 +210,7 @@ export function runBacktest(templateId: string, params: Record<string, number>, 
     splitDate = new Date(s + (e - s) * (1 - oosFraction)).toISOString();
   }
   const all: BtTrade[] = [];
-  for (const sym of symbols) all.push(...simulateSymbol(sym, barsBySymbol[sym], templateId, params, costs));
+  for (const sym of symbols) all.push(...simulateSymbol(sym, barsBySymbol[sym], templateId, params, costs, tpl.needsPeer ? barsBySymbol[PARTNER[sym]] : undefined));
   const isTrades = splitDate ? all.filter((t) => t.entryDate < splitDate!) : all;
   const oosTrades = splitDate ? all.filter((t) => t.entryDate >= splitDate!) : [];
   const is = segmentStats(isTrades);
