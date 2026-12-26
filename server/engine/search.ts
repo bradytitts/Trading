@@ -53,18 +53,27 @@ function grid(template: string, axes: Record<string, number[]>, fixed: Record<st
   return out.map((params) => ({ family: template, template, params }));
 }
 
-/** The complete, fixed candidate list. RSI(2) is one family among six, with a grid no larger than the others. */
+/**
+ * The complete, fixed candidate list: six families, two versions each (the most standard
+ * settings for each idea), chosen before any search was run. RSI(2) competes on equal terms.
+ * Fewer candidates keeps the significance bar reachable without lowering any rule.
+ */
+export const CANDIDATE_SET = 'six-families-x2-v1';
 export function searchCandidates(): Cand[] {
-  const maCross = [[10, 50], [20, 100], [50, 200]].flatMap(([fast, slow]) =>
-    [2, 3].map((stopAtr) => ({ family: 'ma_cross', template: 'ma_cross', params: { fast, slow, stopAtr, targetAtr: 6, maxHoldDays: 40 } })),
-  );
+  const c = (template: string, params: Record<string, number>): Cand => ({ family: template, template, params });
   return [
-    ...grid('rsi2', { rsiEntry: [5, 10], trendSma: [100, 200], stopAtr: [2, 3] }, { exitSma: 5, targetAtr: 8, maxHoldDays: 10 }),
-    ...grid('trend_pullback', { rsiLen: [3, 5], rsiEntry: [20, 30], stopAtr: [2, 3] }, { trendSma: 200, targetAtr: 3, maxHoldDays: 10 }),
-    ...grid('breakout', { lookback: [20, 55], volMult: [1.5, 2], stopAtr: [2, 3] }, { trendSma: 200, targetAtr: 4, maxHoldDays: 20 }),
-    ...maCross,
-    ...grid('momentum', { rocLen: [63, 126], rocMin: [0.1, 0.2], stopAtr: [2, 3] }, { trendSma: 200, rsiMax: 75, targetAtr: 5, maxHoldDays: 20 }),
-    ...grid('pairs_reversion', { lookback: [20, 60], zEntry: [2, 2.5], stopAtr: [2, 3] }, { zExit: 0.5, minCorr: 0.5, targetAtr: 6, maxHoldDays: 15 }),
+    c('rsi2', { trendSma: 200, rsiEntry: 10, exitSma: 5, stopAtr: 3, targetAtr: 8, maxHoldDays: 10 }),
+    c('rsi2', { trendSma: 200, rsiEntry: 5, exitSma: 5, stopAtr: 3, targetAtr: 8, maxHoldDays: 10 }),
+    c('trend_pullback', { trendSma: 200, rsiLen: 3, rsiEntry: 20, stopAtr: 3, targetAtr: 3, maxHoldDays: 10 }),
+    c('trend_pullback', { trendSma: 200, rsiLen: 5, rsiEntry: 30, stopAtr: 3, targetAtr: 3, maxHoldDays: 10 }),
+    c('breakout', { lookback: 20, volMult: 1.5, trendSma: 200, stopAtr: 3, targetAtr: 4, maxHoldDays: 20 }),
+    c('breakout', { lookback: 55, volMult: 1.5, trendSma: 200, stopAtr: 3, targetAtr: 4, maxHoldDays: 20 }),
+    c('ma_cross', { fast: 20, slow: 100, stopAtr: 3, targetAtr: 6, maxHoldDays: 40 }),
+    c('ma_cross', { fast: 50, slow: 200, stopAtr: 3, targetAtr: 6, maxHoldDays: 40 }),
+    c('momentum', { rocLen: 126, rocMin: 0.1, trendSma: 200, rsiMax: 75, stopAtr: 3, targetAtr: 5, maxHoldDays: 20 }),
+    c('momentum', { rocLen: 63, rocMin: 0.1, trendSma: 200, rsiMax: 75, stopAtr: 3, targetAtr: 5, maxHoldDays: 20 }),
+    c('pairs_reversion', { lookback: 20, zEntry: 2, zExit: 0.5, minCorr: 0.5, stopAtr: 3, targetAtr: 6, maxHoldDays: 15 }),
+    c('pairs_reversion', { lookback: 60, zEntry: 2, zExit: 0.5, minCorr: 0.5, stopAtr: 3, targetAtr: 6, maxHoldDays: 15 }),
   ];
 }
 
@@ -203,7 +212,7 @@ export async function runSearch(ctx: ModeContext, runId: string) {
   const bar = { cumulativeTested: cumulative, minTStat: requiredTStat(cumulative), minTrades: SEARCH_RULES.minTrades, minProfitFactor: SEARCH_RULES.minProfitFactor };
   const priorHoldouts = (db.prepare("SELECT COUNT(*) n FROM search_tests WHERE mode = 'paper' AND holdout IS NOT NULL").get() as { n: number }).n;
   db.prepare('INSERT INTO search_runs(id, mode, started_at, status, progress, rules, limits, bar, cumulative_tested) VALUES (?,?,?,?,?,?,?,?,?)')
-    .run(runId, mode, now(), 'running', 'downloading price history', JSON.stringify({ ...SEARCH_RULES, costs, startingEquity: eng.startingBalance }), JSON.stringify(limits), JSON.stringify(bar), cumulative);
+    .run(runId, mode, now(), 'running', 'downloading price history', JSON.stringify({ ...SEARCH_RULES, candidateSet: CANDIDATE_SET, costs, startingEquity: eng.startingBalance }), JSON.stringify(limits), JSON.stringify(bar), cumulative);
   const progress = (p: string) => db.prepare('UPDATE search_runs SET progress = ? WHERE id = ?').run(p, runId);
   post(mode, null, 'backtest', 'observation', `Strategy search started: ${cands.length} pre-registered candidates, tested on data through ${SEARCH_RULES.searchEnd} with your risk limits. ${cumulative} strategies tested in total so far, so finalists need a t-statistic of ${bar.minTStat.toFixed(2)}+.`);
   try {

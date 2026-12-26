@@ -39,7 +39,7 @@ export default function Search() {
     <>
       <Card title="Pre-registered strategy search">
         <div className="stack small">
-          <div className="muted">A fixed list of {sum.data?.candidates ?? '…'} strategies (six families, RSI(2) is one of them with no special treatment) is tested on data <b>through 2018 only</b>, as a whole portfolio under your current risk limits. Every test is logged, pass or fail.</div>
+          <div className="muted">A fixed list of {sum.data?.candidates ?? '…'} strategies (six families, two standard versions each; RSI(2) is one family with no special treatment) is tested on data <b>through 2018 only</b>, as a whole portfolio under your current risk limits. Every test is logged, pass or fail.</div>
           {R && (
             <ul className="rules">
               <li>Finalists need a plausible reason, <b>{R.minTrades}+ trades</b> and <b>profit factor above {R.minProfitFactor}</b> after costs.</li>

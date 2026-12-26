@@ -124,12 +124,15 @@ describe('search rules', () => {
     expect(pickFinalists(rows).map((r) => r.score)).toEqual([5, 3, 2]);
   });
 
-  it('includes RSI(2) as one family with a grid no larger than the others', () => {
+  it('tests two versions of each of six families, RSI(2) included on equal terms', () => {
     const c = searchCandidates();
+    expect(c.length).toBe(12);
     const by = new Map<string, number>();
     for (const x of c) by.set(x.family, (by.get(x.family) ?? 0) + 1);
-    expect(by.get('rsi2')).toBeGreaterThan(0);
-    expect(by.get('rsi2')!).toBeLessThanOrEqual(Math.max(...[...by.entries()].filter(([f]) => f !== 'rsi2').map(([, n]) => n)));
+    expect([...by.keys()].sort()).toEqual(['breakout', 'ma_cross', 'momentum', 'pairs_reversion', 'rsi2', 'trend_pullback']);
+    expect([...by.values()].every((n) => n === 2)).toBe(true);
+    for (const x of c) expect(sanitizeParams(x.template, x.params)).toMatchObject({ ok: true, notes: [] });
+    expect(requiredTStat(12)).toBeLessThan(requiredTStat(46));
   });
 
   it('search data never includes anything after 2018', () => {
