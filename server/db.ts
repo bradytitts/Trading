@@ -182,6 +182,44 @@ CREATE TABLE IF NOT EXISTS risk_events (
   approved INTEGER,
   details TEXT
 );
+
+-- Pre-registered strategy search (paper only). Every tested strategy is logged, pass or fail.
+CREATE TABLE IF NOT EXISTS search_runs (
+  id TEXT PRIMARY KEY,
+  mode TEXT NOT NULL CHECK (mode = 'paper'),
+  started_at TEXT NOT NULL,
+  finished_at TEXT,
+  status TEXT NOT NULL,
+  progress TEXT,
+  rules TEXT NOT NULL,
+  limits TEXT NOT NULL,
+  universe TEXT,
+  bar TEXT,
+  tested INTEGER NOT NULL DEFAULT 0,
+  cumulative_tested INTEGER,
+  outcome TEXT,
+  error TEXT
+);
+CREATE TABLE IF NOT EXISTS search_tests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  mode TEXT NOT NULL CHECK (mode = 'paper'),
+  seq INTEGER NOT NULL,
+  family TEXT NOT NULL,
+  template TEXT NOT NULL,
+  params TEXT NOT NULL,
+  rationale TEXT NOT NULL,
+  stats TEXT,
+  passed INTEGER NOT NULL DEFAULT 0,
+  fail_reasons TEXT,
+  score REAL,
+  finalist INTEGER NOT NULL DEFAULT 0,
+  holdout TEXT,
+  holdout_at TEXT,
+  strategy_id TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_search_tests_run ON search_tests(run_id);
 `;
 
 /** Additive migrations for databases created by earlier versions. */

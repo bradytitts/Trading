@@ -157,6 +157,29 @@ export const TEMPLATES: Record<string, StrategyTemplate> = {
       return out;
     },
   },
+  rsi2: {
+    id: 'rsi2',
+    name: 'RSI(2) mean reversion',
+    description:
+      'Classic short-term mean reversion: in a long-term uptrend (close above the trend average), buy when the 2-day RSI is very low (a sharp 1–3 day sell-off); sell when the close gets back above a short moving average.',
+    params: {
+      trendSma: { min: 100, max: 250, int: true, description: 'Long-term trend SMA length' },
+      rsiEntry: { min: 2, max: 20, int: false, description: 'Enter when RSI(2) is below this' },
+      exitSma: { min: 3, max: 10, int: true, description: 'Exit when the close is above this short SMA' },
+      ...EXIT_PARAMS,
+    },
+    signals(bars, p) {
+      const c = bars.map((b) => b.c);
+      const t = smaSeries(c, p.trendSma);
+      const r = rsiSeries(c, 2);
+      return c.map((x, i) => t[i] !== null && r[i] !== null && x > (t[i] as number) && (r[i] as number) < p.rsiEntry);
+    },
+    exitSignals(bars, p) {
+      const c = bars.map((b) => b.c);
+      const m = smaSeries(c, p.exitSma);
+      return c.map((x, i) => m[i] !== null && x > (m[i] as number));
+    },
+  },
   pairs_reversion: {
     id: 'pairs_reversion',
     name: 'Pairs reversion (long-only)',
@@ -227,6 +250,11 @@ export function barsForTemplate<T>(templateId: string, bars: Record<string, T>):
   const want = new Set(backtestSymbols(templateId));
   const picked = Object.fromEntries(Object.entries(bars).filter(([s]) => want.has(s)));
   return Object.keys(picked).length ? picked : bars;
+}
+
+/** Ranking value when there are more signals than room: lower RSI(2) = more oversold = first. */
+export function rsi2Series(bars: Bar[]): (number | null)[] {
+  return rsiSeries(bars.map((b) => b.c), 2);
 }
 
 /** Whether the strategy's own exit rule fires on the most recent completed bar (null = no such rule / no data). */

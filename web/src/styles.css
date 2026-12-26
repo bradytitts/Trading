@@ -165,3 +165,5 @@ pre { white-space: pre-wrap; word-break: break-word; font-size: 12px; background
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 13px; }
 .kv dt { color: var(--muted); } .kv dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 .field textarea { font-family: inherit; resize: vertical; }
+.card-inner { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+ul.rules { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }

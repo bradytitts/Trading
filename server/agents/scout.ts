@@ -6,7 +6,7 @@ import { LEVERAGED_OR_INVERSE_ETFS } from '../engine/riskEngine.js';
 import type { RiskLimits } from '../engine/state.js';
 import { tradingDayET } from '../engine/state.js';
 import { post } from './bus.js';
-import { BASE_UNIVERSE, MARKET_PROXIES } from './universe.js';
+import { BASE_UNIVERSE, MARKET_PROXIES, SEARCH_TRADABLE } from './universe.js';
 
 export interface Regime {
   label: 'risk_on' | 'neutral' | 'risk_off' | 'unknown';
@@ -40,7 +40,7 @@ export async function fetchUniverseBars(ctx: ModeContext, extra: string[] = []) 
   } catch {
     actives = [];
   }
-  const symbols = [...new Set([...BASE_UNIVERSE, ...actives, ...extra, ...MARKET_PROXIES])].filter((s) => !LEVERAGED_OR_INVERSE_ETFS.has(s));
+  const symbols = [...new Set([...BASE_UNIVERSE, ...SEARCH_TRADABLE, ...actives, ...extra, ...MARKET_PROXIES])].filter((s) => !LEVERAGED_OR_INVERSE_ETFS.has(s));
   const start = new Date(Date.now() - 420 * 86_400_000);
   const raw = await ctx.data.getDailyBars(symbols, start);
   const bars: Record<string, Bar[]> = {};

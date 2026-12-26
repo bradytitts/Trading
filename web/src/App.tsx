@@ -10,6 +10,7 @@ import Scanner from './pages/Scanner';
 import Agents from './pages/Agents';
 import Strategies from './pages/Strategies';
 import Backtesting from './pages/Backtesting';
+import Search from './pages/Search';
 import TradeHistory from './pages/TradeHistory';
 import Risk from './pages/Risk';
 import Performance from './pages/Performance';
@@ -22,6 +23,7 @@ const NAV = [
   { to: '/agents', label: 'AI Agents', icon: '✦' },
   { to: '/strategies', label: 'Strategies', icon: '◇' },
   { to: '/backtesting', label: 'Backtesting', icon: '⟲' },
+  { to: '/search', label: 'Strategy Search', icon: '⌖' },
   { to: '/trades', label: 'Trade History', icon: '☰' },
   { to: '/risk', label: 'Risk Management', icon: '⛨' },
   { to: '/performance', label: 'Performance', icon: '↗' },
@@ -229,6 +231,7 @@ export default function App() {
               <Route path="/agents" element={<Agents />} />
               <Route path="/strategies" element={<Strategies />} />
               <Route path="/backtesting" element={<Backtesting />} />
+              <Route path="/search" element={<Search />} />
               <Route path="/trades" element={<TradeHistory />} />
               <Route path="/risk" element={<Risk />} />
               <Route path="/performance" element={<Performance />} />

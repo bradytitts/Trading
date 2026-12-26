@@ -101,6 +101,8 @@ export interface EngineSettings {
   maxAiCallsPerCycle: number;
   backtestYears: number;
   maxCorrelation: number;
+  /** Let the AI strategy lab propose and deploy strategies on its own (off: only the pre-registered search and your suggestions). */
+  labAutoRun: boolean;
 }
 
 export const DEFAULT_ENGINE: EngineSettings = {
@@ -117,6 +119,7 @@ export const DEFAULT_ENGINE: EngineSettings = {
   maxAiCallsPerCycle: 12,
   backtestYears: 4,
   maxCorrelation: 0.8,
+  labAutoRun: false,
 };
 
 export const ENGINE_BOUNDS: Partial<Record<keyof EngineSettings, [number, number]>> = {
@@ -144,9 +147,9 @@ export function setEngineSettings(mode: Mode, patch: Partial<EngineSettings>, ac
   const next: EngineSettings = { ...cur };
   for (const [k, v] of Object.entries(patch) as [keyof EngineSettings, unknown][]) {
     if (!(k in DEFAULT_ENGINE)) continue;
-    if (k === 'autopilot') {
-      if (typeof v !== 'boolean') errors.push('autopilot must be true/false');
-      else next.autopilot = v;
+    if (k === 'autopilot' || k === 'labAutoRun') {
+      if (typeof v !== 'boolean') errors.push(`${k} must be true/false`);
+      else next[k] = v;
       continue;
     }
     const b = ENGINE_BOUNDS[k];

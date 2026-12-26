@@ -153,7 +153,8 @@ export interface Broker {
 }
 
 export interface MarketData {
-  getDailyBars(symbols: string[], start: Date, end?: Date): Promise<Record<string, Bar[]>>;
+  /** asof: date (YYYY-MM-DD) used to identify which company a ticker meant, for delisted symbols. */
+  getDailyBars(symbols: string[], start: Date, end?: Date, opts?: { asof?: string }): Promise<Record<string, Bar[]>>;
   getSnapshots(symbols: string[]): Promise<Record<string, Snapshot>>;
   getNews(symbols: string[], limit?: number): Promise<NewsItem[]>;
   getMostActive(top?: number): Promise<string[]>;

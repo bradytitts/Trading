@@ -225,7 +225,7 @@ export class AlpacaMarketData implements MarketData {
    * Daily bars. The free plan allows SIP (all-exchange) history if the request ends
    * at least 15 minutes ago, so history is consolidated SIP data, delayed >= 15 min.
    */
-  async getDailyBars(symbols: string[], start: Date, end?: Date): Promise<Record<string, Bar[]>> {
+  async getDailyBars(symbols: string[], start: Date, end?: Date, opts: { asof?: string } = {}): Promise<Record<string, Bar[]>> {
     const out: Record<string, Bar[]> = {};
     const endDate = end ?? new Date(Date.now() - 16 * 60_000);
     for (let i = 0; i < symbols.length; i += 50) {
@@ -242,6 +242,7 @@ export class AlpacaMarketData implements MarketData {
           feed: 'sip',
         });
         if (pageToken) qs.set('page_token', pageToken);
+        if (opts.asof) qs.set('asof', opts.asof);
         const res = await this.req<{ bars: Record<string, any[]> | null; next_page_token: string | null }>(`/v2/stocks/bars?${qs}`);
         for (const [sym, bars] of Object.entries(res.bars ?? {})) {
           (out[sym] ??= []).push(...bars.map((b) => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v })));

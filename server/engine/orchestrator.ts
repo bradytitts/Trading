@@ -16,11 +16,12 @@ import { BACKTEST_BASKET, PAIR_SYMBOLS, PARTNER } from '../agents/universe.js';
 import { completedBars } from '../agents/scout.js';
 import { getContext, type ModeContext } from './context.js';
 import { reconcile } from './reconcile.js';
+import { recoverSearchRuns } from './search.js';
 import { assessAccount, evaluateOrder, sizePosition, type RiskState } from './riskEngine.js';
 import {
   getEngineSettings, getLimits, getLiveActivation, getPeakEquity, isHalted, liveOrderGate, setEmergency, setRiskHalt, tradingDayET, updatePeakEquity,
 } from './state.js';
-import { latestSignal, TEMPLATES } from './strategies.js';
+import { latestSignal, rsi2Series, TEMPLATES } from './strategies.js';
 import { returnCorrelation } from './indicators.js';
 import { createTrade, updateTrade } from './trades.js';
 
@@ -127,7 +128,7 @@ export async function runCycle(mode: Mode, kind: CycleKind, trigger: 'schedule' 
     const deployed = loadStrategies(mode, 'deployed');
     const lastDev = getSetting<string | null>(`${mode}.lastDevelopAt`, null);
     const devDue = !lastDev || Date.now() - Date.parse(lastDev) > eng.strategyRefreshHours * 3600_000;
-    if (kind === 'develop' || (kind === 'full' && deployed.length < eng.targetDeployedStrategies && devDue)) {
+    if (kind === 'develop' || (kind === 'full' && eng.labAutoRun && deployed.length < eng.targetDeployedStrategies && devDue)) {
       const d = await developStrategies(ctx, cycleId, budget, { forceRetest: kind === 'develop' && trigger === 'manual' });
       summary.push(`strategy lab: ${d.retested ? `${d.retested} re-tested, ${d.retired} retired, ` : ''}${d.tested} tested, ${d.deployed} deployed`);
     } else if (pendingUserSuggestions(mode).length) {
@@ -218,7 +219,8 @@ async function developStrategies(ctx: ModeContext, cycleId: string, budget: AiBu
   // ---- Weekly re-test: deployed strategies must keep passing on the latest data ----
   let retested = 0;
   let retired = 0;
-  const current = loadStrategies(mode, 'deployed');
+  // Search finalists are excluded: re-testing them on recent data would be retuning after the holdout.
+  const current = loadStrategies(mode, 'deployed').filter((s) => s.created_by !== 'strategy-search');
   if (current.length && (opts.forceRetest || retestDue(mode))) {
     setSetting(`${mode}.lastRetestAt`, now());
     for (const s of current) {
@@ -237,6 +239,11 @@ async function developStrategies(ctx: ModeContext, cycleId: string, budget: AiBu
     }
   }
 
+  // With auto-run off, a scheduled lab cycle only re-tests (and tests your suggestions).
+  if (!eng.labAutoRun && !opts.forceRetest) {
+    const u = await testUserSuggestions(ctx, cycleId, budget);
+    return { retested, retired, tested: u.tested, deployed: u.deployed };
+  }
   // ---- New ideas: fill free slots; when full, still test a couple as a check on the lab ----
   const deployed = loadStrategies(mode, 'deployed');
   const slots = Math.max(0, eng.targetDeployedStrategies - deployed.length);
@@ -280,9 +287,8 @@ async function seekEntries(ctx: ModeContext, cycleId: string, marketOpen: boolea
   }
   const held = new Set([...riskState.positions.map((p) => p.symbol), ...riskState.openOrderSymbols]);
   const signals: { symbol: string; strategyId: string; atr: number; score: number }[] = [];
-  // Top-ranked candidates, plus every pair stock that passed the filters (a pairs laggard is
-  // by definition not a top-momentum name).
-  for (const c of scan.candidates.filter((x, i) => i < 40 || PARTNER[x.symbol])) {
+  // Every candidate that passed the scout's price/liquidity filters is checked.
+  for (const c of scan.candidates) {
     if (held.has(c.symbol)) continue;
     for (const s of strategies) {
       const tu = TEMPLATES[s.template]?.universe;
@@ -294,7 +300,10 @@ async function seekEntries(ctx: ModeContext, cycleId: string, marketOpen: boolea
       }
     }
   }
-  post(mode, cycleId, 'strategy', 'observation', signals.length ? `Entry signals today: ${signals.map((s) => s.symbol).join(', ')}` : 'No deployed strategy signals an entry on the latest completed bar.', { signals });
+  // More signals than room: the most oversold (lowest RSI(2)) go first. Same rule as the search backtest.
+  const rsi2Of = (sym: string) => rsi2Series(scan.bars[sym] ?? []).at(-1) ?? 101;
+  signals.sort((a, b) => rsi2Of(a.symbol) - rsi2Of(b.symbol));
+  post(mode, cycleId, 'strategy', 'observation', signals.length ? `Entry signals today (most oversold first): ${signals.map((s) => s.symbol).join(', ')}` : 'No deployed strategy signals an entry on the latest completed bar.', { signals });
   if (!signals.length) return 'no signals';
 
   // Diversification: skip signals that move almost in lockstep with what we already hold
@@ -399,12 +408,14 @@ export async function schedulerTick() {
     const lastFull = getSetting<string | null>(`${mode}.last_full_at`, null);
     const lastMon = getSetting<string | null>(`${mode}.last_monitor_at`, null);
     const lastDev = getSetting<string | null>(`${mode}.lastDevelopAt`, null);
-    const deployed = loadStrategies(mode, 'deployed').length;
+    const deployedList = loadStrategies(mode, 'deployed');
+    const deployed = deployedList.length;
+    const labDeployed = deployedList.filter((s) => s.created_by !== 'strategy-search').length;
     if (open && since(lastFull) >= eng.scanIntervalMin * 60_000) {
       void runCycle(mode, 'full');
     } else if (pendingUserSuggestions(mode).length) {
       void runCycle(mode, 'suggest');
-    } else if (!open && ((deployed < eng.targetDeployedStrategies && since(lastDev) >= eng.strategyRefreshHours * 3600_000) || (deployed > 0 && retestDue(mode)))) {
+    } else if (!open && ((eng.labAutoRun && deployed < eng.targetDeployedStrategies && since(lastDev) >= eng.strategyRefreshHours * 3600_000) || (labDeployed > 0 && retestDue(mode)))) {
       void runCycle(mode, 'develop');
     } else if (since(lastMon) >= (open ? eng.monitorIntervalMin : 60) * 60_000 && since(lastFull) >= eng.monitorIntervalMin * 60_000) {
       void runCycle(mode, 'monitor');
@@ -417,6 +428,7 @@ export function startScheduler() {
   const r = getDb().prepare("UPDATE cycles SET status = 'interrupted', finished_at = ? WHERE status = 'running'").run(now());
   if (r.changes) audit(null, 'system', 'recovered_interrupted_cycles', { count: r.changes });
   audit(null, 'system', 'server_started', {});
+  recoverSearchRuns();
   if (timer) clearInterval(timer);
   timer = setInterval(() => void schedulerTick().catch(() => undefined), 60_000);
   // First pass shortly after boot reconciles anything that changed while we were down.

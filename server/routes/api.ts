@@ -15,6 +15,7 @@ import { evaluateStrategy, QUALIFICATION, ROBUSTNESS } from '../engine/backteste
 import { getContext } from '../engine/context.js';
 import { accountModeCheck, buildRiskState, lastOrders, runCycle, runningCycle } from '../engine/orchestrator.js';
 import { assessAccount } from '../engine/riskEngine.js';
+import { searchSummary, searchTests, startSearch } from '../engine/search.js';
 import {
   clearRiskHalt, getEngineSettings, getHalt, getLimits, getLiveActivation, getPeakEquity, keyFingerprint, LIMIT_BOUNDS, ENGINE_BOUNDS, limitsHash,
   liveOrderGate, resetPeakEquity, setEmergency, setEngineSettings, setLimitsByHuman, setLiveActivation, validateLimits,
@@ -405,6 +406,30 @@ export function apiRouter() {
     if (!busy) void runCycle(mode, 'suggest', 'manual');
     res.json({ ok: true, strategy: { id: row.id, name: row.name, template, templateName: TEMPLATES[template].name, params: p.params }, interpretation, notIncluded, adjustments: p.notes, queued: busy });
   }));
+
+  // ---- Pre-registered strategy search: paper only ----
+  const paperOnly = (req: Request, res: Response) => {
+    if (modeOf(req) !== 'paper') {
+      res.status(400).json({ error: 'The strategy search runs in paper mode only.' });
+      return false;
+    }
+    return true;
+  };
+  m.get('/search', (req, res) => {
+    if (!paperOnly(req, res)) return;
+    res.json(searchSummary());
+  });
+  m.get('/search/runs/:id', (req, res) => {
+    if (!paperOnly(req, res)) return;
+    res.json({ tests: searchTests(req.params.id) });
+  });
+  m.post('/search/run', (req, res) => {
+    if (!paperOnly(req, res)) return;
+    const r = startSearch();
+    if (!r.ok) return res.status(409).json({ error: r.error });
+    audit('paper', 'user', 'search_started', { runId: r.runId });
+    res.json(r);
+  });
 
   m.post('/strategies/:id/retire', (req, res) => {
     const mode = modeOf(req);

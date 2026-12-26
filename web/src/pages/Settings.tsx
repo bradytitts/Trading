@@ -134,6 +134,8 @@ export default function Settings({ onLogout }: { onLogout: () => void }) {
           <ErrorBox error={err} />
           {msg && <div className="ok-box">{msg}</div>}
           <button className="btn primary" onClick={async () => { setErr(null); setMsg(null); try { await api(`/${mode}/settings`, { method: 'PUT', body: { engine: Object.fromEntries(Object.entries(form).map(([k, v]) => [k, Number(v)])) } }); setMsg('Saved.'); st.reload(); reloadStatus(); } catch (e) { setErr((e as Error).message); } }}>Save settings</button>
+          <label className="row"><input type="checkbox" checked={Boolean(st.data?.engine.labAutoRun)} onChange={async (e) => { setErr(null); try { await api(`/${mode}/settings`, { method: 'PUT', body: { engine: { labAutoRun: e.target.checked } } }); st.reload(); } catch (x) { setErr((x as Error).message); } }} />
+            <span className="small">Let the AI strategy lab propose and deploy strategies on its own (off = only the pre-registered Strategy Search and your own suggestions deploy strategies)</span></label>
           <div className="muted small">Risk limits live on the Risk page and need your password to change.</div>
         </div>
       </Card>
