@@ -80,6 +80,15 @@ export async function reviewPositions(ctx: ModeContext, cycleId: string, riskSta
     if (!stopOrder) {
       if (t.stop_price !== null && pos.currentPrice > t.stop_price) {
         const prior = (getDb().prepare("SELECT COUNT(*) n FROM orders WHERE mode = ? AND trade_id = ? AND purpose = 'protective_stop'").get(mode, t.id) as { n: number }).n;
+        // Other sell orders (e.g. a take-profit) reserve the shares, and Alpaca rejects a new stop
+        // with "insufficient qty". Protection comes first: cancel them, then place the stop.
+        if (sells.length) {
+          post(mode, cycleId, 'portfolio', 'warning', `${t.symbol}: no stop-loss at broker, but ${sells.length} other sell order(s) are holding the shares. Cancelling them so a stop-loss can be placed.`, { sells: sells.map((o) => ({ id: o.id, type: o.type, status: o.status })) }, { symbol: t.symbol });
+          if (!(await cancelSellOrdersFor(ctx, t.symbol))) {
+            post(mode, cycleId, 'portfolio', 'error', `${t.symbol}: could not clear the other sell orders; will retry next cycle`, {}, { symbol: t.symbol });
+            continue;
+          }
+        }
         post(mode, cycleId, 'portfolio', 'warning', `${t.symbol}: no protective stop found at broker; placing a stop-loss order at $${t.stop_price.toFixed(2)}`, {}, { symbol: t.symbol });
         await submitTracked(ctx, cycleId, { symbol: t.symbol, side: 'sell', qty: Math.min(t.qty, pos.qty), type: 'stop', stopPrice: round2(t.stop_price), timeInForce: 'gtc' }, { purpose: 'protective_stop', tradeId: t.id, key: `${t.id}:stop:${prior}` });
       } else {

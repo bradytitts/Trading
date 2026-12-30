@@ -43,6 +43,13 @@ export class MockBroker implements Broker {
     this.submitCalls.push(r);
     if (this.rejectNextSubmit) { const m = this.rejectNextSubmit; this.rejectNextSubmit = null; throw new BrokerError(m, 422, false); }
     if (this.all().some((o) => o.clientOrderId === r.clientOrderId)) throw new BrokerError('client_order_id must be unique', 422, false);
+    if (r.side === 'sell') {
+      // Like Alpaca: open sell orders reserve shares.
+      const live = (o: BrokerOrder) => !['filled', 'canceled', 'expired', 'rejected', 'replaced'].includes(o.status);
+      const held = this.all().filter((o) => o.symbol === r.symbol && o.side === 'sell' && live(o)).reduce((s, o) => s + o.qty, 0);
+      const have = this.positions.find((p) => p.symbol === r.symbol)?.qty ?? 0;
+      if (held + r.qty > have) throw new BrokerError(`insufficient qty available for order (requested: ${r.qty}, available: ${Math.max(0, have - held)})`, 403, false);
+    }
     const o = this.mk({ symbol: r.symbol, side: r.side, qty: r.qty, type: r.type, clientOrderId: r.clientOrderId, stopPrice: r.stopPrice ?? null, limitPrice: r.limitPrice ?? null, orderClass: r.bracket ? 'bracket' : 'simple' });
     if (r.bracket) {
       o.legs = [

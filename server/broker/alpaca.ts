@@ -105,8 +105,15 @@ export class AlpacaBroker implements Broker {
   }
 
   async getOrders(status: 'open' | 'all', limit = 200): Promise<BrokerOrder[]> {
-    const os = await this.req<any[]>(`/v2/orders?status=${status}&limit=${limit}&nested=true&direction=desc`);
-    return os.map(mapOrder);
+    const nested = (await this.req<any[]>(`/v2/orders?status=${status}&limit=${limit}&nested=true&direction=desc`)).map(mapOrder);
+    if (status !== 'open') return nested;
+    // Alpaca filters "open" on each order's own status. Once a bracket's entry has FILLED, the
+    // parent is no longer open, so its still-open stop-loss / take-profit legs can be missing
+    // from the nested list. Ask for the flat list too (every leg as its own order) and merge,
+    // so protective stops are never mistaken for missing.
+    const flat = (await this.req<any[]>(`/v2/orders?status=open&limit=${limit}&nested=false&direction=desc`)).map(mapOrder);
+    const seen = new Set(nested.flatMap((o) => [o.id, ...o.legs.map((l) => l.id)]));
+    return [...nested, ...flat.filter((o) => !seen.has(o.id))];
   }
 
   async getOrder(id: string): Promise<BrokerOrder> {
