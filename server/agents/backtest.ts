@@ -2,16 +2,19 @@ import { getDb, newId, now } from '../db.js';
 import type { Mode } from '../config.js';
 import type { Bar } from '../broker/types.js';
 import { evaluateStrategy, type BacktestResult, type Costs } from '../engine/backtester.js';
-import { barsForTemplate, sanitizeParams } from '../engine/strategies.js';
+import { barsForTemplate, sanitizeParams, TEMPLATES } from '../engine/strategies.js';
+import { altSeriesForAll } from '../data/altdata.js';
 import { post } from './bus.js';
 import type { StrategyRow } from './strategy.js';
 
 /** Backtesting Agent: deterministic simulation; it does not use AI. */
 export function backtestStrategy(mode: Mode, cycleId: string | null, s: StrategyRow, bars: Record<string, Bar[]>, costs: Costs): { id: string; result: BacktestResult } {
-  const result = evaluateStrategy(s.template, s.params, barsForTemplate(s.template, bars), costs, (raw) => {
+  const picked = barsForTemplate(s.template, bars);
+  const alt = TEMPLATES[s.template]?.needsAlt ? altSeriesForAll(picked) : undefined;
+  const result = evaluateStrategy(s.template, s.params, picked, costs, (raw) => {
     const r = sanitizeParams(s.template, raw);
     return r.ok ? r.params : null;
-  });
+  }, alt);
   const id = newId('bt');
   getDb()
     .prepare(`INSERT INTO backtests(id, mode, strategy_id, created_at, symbols, period_start, period_end, split_date, costs, in_sample, out_sample, qualified, verdict, equity_curve, sample_trades)

@@ -220,12 +220,48 @@ CREATE TABLE IF NOT EXISTS search_tests (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_search_tests_run ON search_tests(run_id);
+
+-- Public research data (not account data; shared by both modes).
+CREATE TABLE IF NOT EXISTS alt_insider_buys (
+  accession TEXT NOT NULL,
+  owner_cik TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  filed TEXT NOT NULL,
+  trans_date TEXT,
+  shares REAL,
+  price REAL,
+  value REAL,
+  owner_name TEXT,
+  relationship TEXT,
+  PRIMARY KEY (accession, owner_cik, trans_date, shares, price)
+);
+CREATE INDEX IF NOT EXISTS idx_alt_insider_sym ON alt_insider_buys(symbol, filed);
+CREATE TABLE IF NOT EXISTS alt_fundamentals (
+  symbol TEXT NOT NULL,
+  period_end TEXT NOT NULL,
+  filed TEXT NOT NULL,
+  revenue REAL,
+  net_income REAL,
+  PRIMARY KEY (symbol, period_end)
+);
+CREATE TABLE IF NOT EXISTS alt_short_volume (
+  symbol TEXT NOT NULL,
+  date TEXT NOT NULL,
+  short_vol REAL NOT NULL,
+  total_vol REAL NOT NULL,
+  PRIMARY KEY (symbol, date)
+);
+CREATE TABLE IF NOT EXISTS alt_symbol_cik (symbol TEXT PRIMARY KEY, cik TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS alt_files (key TEXT PRIMARY KEY, fetched_at TEXT NOT NULL, status TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS alt_status (source TEXT PRIMARY KEY, updated_at TEXT, ok INTEGER, detail TEXT);
 `;
 
 /** Additive migrations for databases created by earlier versions. */
 function migrate(db: DB) {
   const cols = (t: string) => (db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map((c) => c.name);
   if (!cols('trades').includes('high_water')) db.exec('ALTER TABLE trades ADD COLUMN high_water REAL');
+  if (!cols('strategies').includes('overlay')) db.exec('ALTER TABLE strategies ADD COLUMN overlay TEXT');
+  if (!cols('search_tests').includes('overlay')) db.exec('ALTER TABLE search_tests ADD COLUMN overlay TEXT');
 }
 
 let instance: DB | null = null;

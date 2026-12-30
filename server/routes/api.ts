@@ -16,6 +16,7 @@ import { getContext } from '../engine/context.js';
 import { accountModeCheck, buildRiskState, lastOrders, runCycle, runningCycle } from '../engine/orchestrator.js';
 import { assessAccount } from '../engine/riskEngine.js';
 import { searchSummary, searchTests, startSearch } from '../engine/search.js';
+import { altStatus, recentInsiderBuys, startAltRefresh } from '../data/altdata.js';
 import {
   clearRiskHalt, getEngineSettings, getHalt, getLimits, getLiveActivation, getPeakEquity, keyFingerprint, LIMIT_BOUNDS, ENGINE_BOUNDS, limitsHash,
   liveOrderGate, resetPeakEquity, setEmergency, setEngineSettings, setLimitsByHuman, setLiveActivation, validateLimits,
@@ -425,10 +426,27 @@ export function apiRouter() {
   });
   m.post('/search/run', (req, res) => {
     if (!paperOnly(req, res)) return;
-    const r = startSearch();
+    const set = req.body?.set === 'research' ? 'research' : 'core';
+    const r = startSearch(set);
     if (!r.ok) return res.status(409).json({ error: r.error });
-    audit('paper', 'user', 'search_started', { runId: r.runId });
+    audit('paper', 'user', 'search_started', { runId: r.runId, set });
     res.json(r);
+  });
+  // Public research data (SEC insider purchases & financials, FINRA short-sale volume).
+  m.get('/research-data', (req, res) => {
+    if (!paperOnly(req, res)) return;
+    res.json(altStatus());
+  });
+  m.post('/research-data/refresh', (req, res) => {
+    if (!paperOnly(req, res)) return;
+    const r = startAltRefresh();
+    if (!r.ok) return res.status(409).json({ error: r.error });
+    audit('paper', 'user', 'research_data_refresh', {});
+    res.json(r);
+  });
+  m.get('/research-data/insiders/:symbol', (req, res) => {
+    const sym = String(req.params.symbol).toUpperCase().slice(0, 10);
+    res.json({ symbol: sym, purchases: recentInsiderBuys(sym, 25) });
   });
 
   m.post('/strategies/:id/retire', (req, res) => {

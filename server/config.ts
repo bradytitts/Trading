@@ -21,6 +21,8 @@ export const config = {
   dataFeed: (env('ALPACA_DATA_FEED', 'iex') === 'sip' ? 'sip' : 'iex') as 'iex' | 'sip',
   openaiKey: env('OPENAI_API_KEY'),
   openaiModel: env('OPENAI_MODEL', 'gpt-4o-mini'),
+  /** SEC asks every automated client to identify itself: "App-name contact@email". Needed for insider and company data. */
+  secUserAgent: env('SEC_USER_AGENT'),
   allowLiveTrading: env('ALLOW_LIVE_TRADING').toLowerCase() === 'true',
   alpaca: {
     paper: {

@@ -1,4 +1,6 @@
 import { MODES, type Mode } from '../config.js';
+import type { Bar } from '../broker/types.js';
+import { altSeriesFromDb, altStatus, startAltRefresh, combinedScore, overlayBlocks, type AltSeries } from '../data/altdata.js';
 import { audit, getDb, getSetting, newId, now, setSetting } from '../db.js';
 import { AiBudget, aiAvailable } from '../ai/openai.js';
 import type { Account, Position } from '../broker/types.js';
@@ -286,24 +288,48 @@ async function seekEntries(ctx: ModeContext, cycleId: string, marketOpen: boolea
     return 'risk-off regime, no entries';
   }
   const held = new Set([...riskState.positions.map((p) => p.symbol), ...riskState.openOrderSymbols]);
-  const signals: { symbol: string; strategyId: string; atr: number; score: number }[] = [];
+  const signals: { symbol: string; strategyId: string; atr: number; score: number; ranking: 'rsi2' | 'combined' }[] = [];
+  const skippedByData: string[] = [];
+  const altCache = new Map<string, AltSeries>();
+  const altFor = (sym: string, bars: Bar[]) => {
+    if (!altCache.has(sym)) altCache.set(sym, altSeriesFromDb(sym, bars));
+    return altCache.get(sym)!;
+  };
   // Every candidate that passed the scout's price/liquidity filters is checked.
   for (const c of scan.candidates) {
     if (held.has(c.symbol)) continue;
     for (const s of strategies) {
       const tu = TEMPLATES[s.template]?.universe;
       if (tu && !tu.includes(c.symbol)) continue;
-      const sig = latestSignal(s.template, s.params, scan.bars[c.symbol], PARTNER[c.symbol] ? scan.bars[PARTNER[c.symbol]] : undefined);
+      const bars = scan.bars[c.symbol];
+      const usesAlt = Boolean(TEMPLATES[s.template]?.needsAlt || s.overlay);
+      const alt = usesAlt && bars?.length ? altFor(c.symbol, bars) : undefined;
+      const sig = latestSignal(s.template, s.params, bars, PARTNER[c.symbol] ? scan.bars[PARTNER[c.symbol]] : undefined, alt);
       if (sig.signal && sig.atr) {
-        signals.push({ symbol: c.symbol, strategyId: s.id, atr: sig.atr, score: c.score });
+        // Same research-data filters the strategy was tested with.
+        const blocked = overlayBlocks(s.overlay, alt, bars.length - 1);
+        if (blocked) {
+          skippedByData.push(`${c.symbol} (${blocked})`);
+          continue;
+        }
+        signals.push({ symbol: c.symbol, strategyId: s.id, atr: sig.atr, score: c.score, ranking: s.overlay?.ranking ?? 'rsi2' });
         break; // one strategy per symbol
       }
     }
   }
-  // More signals than room: the most oversold (lowest RSI(2)) go first. Same rule as the search backtest.
-  const rsi2Of = (sym: string) => rsi2Series(scan.bars[sym] ?? []).at(-1) ?? 101;
-  signals.sort((a, b) => rsi2Of(a.symbol) - rsi2Of(b.symbol));
-  post(mode, cycleId, 'strategy', 'observation', signals.length ? `Entry signals today (most oversold first): ${signals.map((s) => s.symbol).join(', ')}` : 'No deployed strategy signals an entry on the latest completed bar.', { signals });
+  if (skippedByData.length) post(mode, cycleId, 'risk', 'observation', `Skipped by research-data filters: ${skippedByData.join(', ')}`);
+  // More signals than room: the most oversold (lowest RSI(2)) go first, or, for strategies tested
+  // with the combined score, the highest score first. Same rules as the search backtest.
+  const rankOf = (sig: (typeof signals)[number]) => {
+    const bars = scan.bars[sig.symbol] ?? [];
+    const r2 = rsi2Series(bars).at(-1) ?? null;
+    if (sig.ranking !== 'combined') return r2 ?? 101;
+    const a = altFor(sig.symbol, bars);
+    const i = bars.length - 1;
+    return -combinedScore({ rsi2: r2, buyers30: a.buyers30[i] ?? 0, qualityOk: a.qualityOk[i] ?? null, shortPct: a.shortPct[i] ?? null }).total;
+  };
+  signals.sort((a, b) => rankOf(a) - rankOf(b));
+  post(mode, cycleId, 'strategy', 'observation', signals.length ? `Entry signals today (best ranked first): ${signals.map((s) => s.symbol).join(', ')}` : 'No deployed strategy signals an entry on the latest completed bar.', { signals });
   if (!signals.length) return 'no signals';
 
   // Diversification: skip signals that move almost in lockstep with what we already hold
@@ -411,6 +437,11 @@ export async function schedulerTick() {
     const deployedList = loadStrategies(mode, 'deployed');
     const deployed = deployedList.length;
     const labDeployed = deployedList.filter((s) => s.created_by !== 'strategy-search').length;
+    // Keep research data fresh (once a day, outside market hours) when a strategy uses it.
+    if (!open && deployedList.some((s) => TEMPLATES[s.template]?.needsAlt || s.overlay)) {
+      const st = altStatus();
+      if (!st.running && since(st.lastRefreshAt) >= 20 * 3600_000) startAltRefresh();
+    }
     if (open && since(lastFull) >= eng.scanIntervalMin * 60_000) {
       void runCycle(mode, 'full');
     } else if (pendingUserSuggestions(mode).length) {

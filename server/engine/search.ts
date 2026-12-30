@@ -8,6 +8,7 @@ import { getContext, type ModeContext } from './context.js';
 import { getEngineSettings, getLimits } from './state.js';
 import { sanitizeParams, TEMPLATES } from './strategies.js';
 import { simulatePortfolio, type SimStats } from './portfolioSim.js';
+import { altReadyForSearch, altSeriesForAll, type AltSeries, type Overlay } from '../data/altdata.js';
 
 /**
  * Pre-registered strategy search (paper only).
@@ -43,9 +44,14 @@ const RATIONALE: Record<string, string> = {
   ma_cross: 'Trend following: information diffuses slowly, so established trends tend to persist for weeks to months.',
   momentum: 'Momentum effect (documented across markets for decades): recent strong performers tend to keep outperforming in the short to medium term.',
   pairs_reversion: 'Relative mispricing: two economically linked companies are exposed to the same drivers, so an unusual gap between them tends to close.',
+  insider_buy: 'Insiders know their own company best. Open-market purchases with their own money (unlike sales, which happen for many reasons) have historically been followed by above-average returns, strongest when several insiders buy together.',
+  insider_quality: 'Insider buying, restricted to companies that are profitable with non-shrinking sales, so insiders are less likely to be buying a falling knife.',
+  rsi2_quality: 'Short-term overreaction (RSI(2)) in companies that are profitable and growing: a sell-off in a healthy business is more likely to be noise than news.',
+  rsi2_short: 'Short-term overreaction (RSI(2)), skipping stocks that short sellers are hitting unusually hard: heavy shorting suggests the drop may be informed, not forced selling.',
+  combined_score: 'All of the above at once: RSI(2) oversold entries, filtered for quality and heavy shorting, and ranked by a fixed, equal-weight score (oversold + insider buying + quality + light shorting) when there are more signals than room.',
 };
 
-type Cand = { family: string; template: string; params: Record<string, number> };
+type Cand = { family: string; template: string; params: Record<string, number>; overlay?: Overlay };
 
 function grid(template: string, axes: Record<string, number[]>, fixed: Record<string, number>): Cand[] {
   let out: Record<string, number>[] = [{ ...fixed }];
@@ -59,6 +65,31 @@ function grid(template: string, axes: Record<string, number[]>, fixed: Record<st
  * Fewer candidates keeps the significance bar reachable without lowering any rule.
  */
 export const CANDIDATE_SET = 'six-families-x2-v1';
+export type SearchSet = 'core' | 'research';
+export const SEARCH_SETS: Record<SearchSet, { id: string; label: string }> = {
+  core: { id: CANDIDATE_SET, label: 'Price-based strategies (12)' },
+  research: { id: 'research-data-v1', label: 'Insider buying, quality, short selling & combined score (6)' },
+};
+
+/**
+ * Research-data set, fixed in advance. Uses insider purchases (SEC Form 4, by filing date),
+ * yearly company financials (SEC 10-K, first-reported numbers by filing date) and FINRA
+ * short-sale volume. Standard settings only; every test counts toward the same rising bar.
+ */
+export function researchCandidates(): Cand[] {
+  const rsi2 = { trendSma: 200, rsiEntry: 10, exitSma: 5, stopAtr: 3, targetAtr: 8, maxHoldDays: 10 };
+  const ins = { windowDays: 30, stopAtr: 3, targetAtr: 6, maxHoldDays: 40 };
+  return [
+    { family: 'insider_buy', template: 'insider_buy', params: { ...ins, minInsiders: 2, minValue: 100_000 } },
+    { family: 'insider_buy', template: 'insider_buy', params: { ...ins, minInsiders: 1, minValue: 500_000 } },
+    { family: 'insider_quality', template: 'insider_buy', params: { ...ins, minInsiders: 1, minValue: 100_000 }, overlay: { quality: true } },
+    { family: 'rsi2_quality', template: 'rsi2', params: rsi2, overlay: { quality: true } },
+    { family: 'rsi2_short', template: 'rsi2', params: rsi2, overlay: { shortFilter: true } },
+    { family: 'combined_score', template: 'rsi2', params: rsi2, overlay: { quality: true, shortFilter: true, ranking: 'combined' } },
+  ];
+}
+export const candidatesFor = (set: SearchSet) => (set === 'research' ? researchCandidates() : searchCandidates());
+
 export function searchCandidates(): Cand[] {
   const c = (template: string, params: Record<string, number>): Cand => ({ family: template, template, params });
   return [
@@ -188,31 +219,35 @@ export function recoverSearchRuns() {
   getDb().prepare("UPDATE search_runs SET status = 'interrupted', finished_at = ? WHERE status = 'running'").run(now());
 }
 
-export function startSearch(): { ok: true; runId: string } | { ok: false; error: string } {
+export function startSearch(set: SearchSet = 'core'): { ok: true; runId: string } | { ok: false; error: string } {
   const ctx = getContext('paper');
   if (!ctx) return { ok: false, error: 'Alpaca paper keys are not configured' };
   if (runningId) return { ok: false, error: 'A strategy search is already running' };
+  if (set === 'research') {
+    const r = altReadyForSearch();
+    if (!r.ready) return { ok: false, error: `Research data isn't downloaded yet (${r.why}). Tap "Download research data" first.` };
+  }
   const runId = newId('srch');
   runningId = runId;
-  void runSearch(ctx, runId).finally(() => (runningId = null));
+  void runSearch(ctx, runId, set).finally(() => (runningId = null));
   return { ok: true, runId };
 }
 
 const yieldLoop = () => new Promise((r) => setImmediate(r));
 
-export async function runSearch(ctx: ModeContext, runId: string) {
+export async function runSearch(ctx: ModeContext, runId: string, set: SearchSet = 'core') {
   const db = getDb();
   const mode = 'paper' as const;
   const limits = getLimits(mode);
   const eng = getEngineSettings(mode);
   const costs = { slippageBps: eng.slippageBps, commissionPerShare: eng.commissionPerShare, secFeeRate: 0.0000278 };
-  const cands = searchCandidates();
+  const cands = candidatesFor(set);
   const prior = (db.prepare("SELECT COUNT(*) n FROM search_tests WHERE mode = 'paper'").get() as { n: number }).n;
   const cumulative = prior + cands.length;
   const bar = { cumulativeTested: cumulative, minTStat: requiredTStat(cumulative), minTrades: SEARCH_RULES.minTrades, minProfitFactor: SEARCH_RULES.minProfitFactor };
   const priorHoldouts = (db.prepare("SELECT COUNT(*) n FROM search_tests WHERE mode = 'paper' AND holdout IS NOT NULL").get() as { n: number }).n;
   db.prepare('INSERT INTO search_runs(id, mode, started_at, status, progress, rules, limits, bar, cumulative_tested) VALUES (?,?,?,?,?,?,?,?,?)')
-    .run(runId, mode, now(), 'running', 'downloading price history', JSON.stringify({ ...SEARCH_RULES, candidateSet: CANDIDATE_SET, costs, startingEquity: eng.startingBalance }), JSON.stringify(limits), JSON.stringify(bar), cumulative);
+    .run(runId, mode, now(), 'running', 'downloading price history', JSON.stringify({ ...SEARCH_RULES, candidateSet: SEARCH_SETS[set].id, costs, startingEquity: eng.startingBalance }), JSON.stringify(limits), JSON.stringify(bar), cumulative);
   const progress = (p: string) => db.prepare('UPDATE search_runs SET progress = ? WHERE id = ?').run(p, runId);
   post(mode, null, 'backtest', 'observation', `Strategy search started: ${cands.length} pre-registered candidates, tested on data through ${SEARCH_RULES.searchEnd} with your risk limits. ${cumulative} strategies tested in total so far, so finalists need a t-statistic of ${bar.minTStat.toFixed(2)}+.`);
   try {
@@ -221,10 +256,19 @@ export async function runSearch(ctx: ModeContext, runId: string) {
     const searchBars = truncate(bars, SEARCH_RULES.searchEnd);
     if (!Object.keys(searchBars).length) throw new Error(`No price data on or before ${SEARCH_RULES.searchEnd} was returned`);
     const simOpts = { limits, costs, startingEquity: eng.startingBalance, haltResetDays: SEARCH_RULES.haltResetDays };
+    // Research data, aligned point-in-time to each period's bars (built separately so nothing after 2018 leaks in).
+    let altSearch: Record<string, AltSeries> | undefined;
+    let altAll: Record<string, AltSeries> | undefined;
+    if (set === 'research') {
+      progress('lining up insider, financial and short-selling data');
+      await yieldLoop();
+      altSearch = altSeriesForAll(searchBars);
+      altAll = altSeriesForAll(bars);
+    }
 
     // ---- Phase 1: test every candidate on data through 2018. Log all of them. ----
-    const insert = db.prepare('INSERT INTO search_tests(run_id, mode, seq, family, template, params, rationale, stats, passed, fail_reasons, score, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
-    const rows: { id: number; family: string; template: string; params: Record<string, number>; passed: boolean; score: number; stats: SimStats }[] = [];
+    const insert = db.prepare('INSERT INTO search_tests(run_id, mode, seq, family, template, params, rationale, stats, passed, fail_reasons, score, created_at, overlay) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)');
+    const rows: { id: number; family: string; template: string; params: Record<string, number>; overlay: Overlay | null; passed: boolean; score: number; stats: SimStats }[] = [];
     for (let n = 0; n < cands.length; n++) {
       const c = cands[n];
       progress(`testing ${n + 1} of ${cands.length} on data through ${SEARCH_RULES.searchEnd}`);
@@ -232,10 +276,10 @@ export async function runSearch(ctx: ModeContext, runId: string) {
       const sp = sanitizeParams(c.template, c.params);
       const params = sp.ok ? sp.params : c.params;
       const rationale = RATIONALE[c.family] ?? '';
-      const r = simulatePortfolio(c.template, params, searchBars, simOpts);
+      const r = simulatePortfolio(c.template, params, searchBars, { ...simOpts, alt: altSearch, overlay: c.overlay ?? null });
       const v = evaluateCandidate(r.stats, bar, rationale);
-      const res = insert.run(runId, mode, n + 1, c.family, c.template, JSON.stringify(params), rationale, JSON.stringify({ ...r.stats, start: r.start, end: r.end, halts: r.halts }), v.passed ? 1 : 0, JSON.stringify(v.fails), v.score, now());
-      rows.push({ id: Number(res.lastInsertRowid), family: c.family, template: c.template, params, passed: v.passed, score: v.score, stats: r.stats });
+      const res = insert.run(runId, mode, n + 1, c.family, c.template, JSON.stringify(params), rationale, JSON.stringify({ ...r.stats, start: r.start, end: r.end, halts: r.halts }), v.passed ? 1 : 0, JSON.stringify(v.fails), v.score, now(), c.overlay ? JSON.stringify(c.overlay) : null);
+      rows.push({ id: Number(res.lastInsertRowid), family: c.family, template: c.template, params, overlay: c.overlay ?? null, passed: v.passed, score: v.score, stats: r.stats });
       db.prepare('UPDATE search_runs SET tested = ? WHERE id = ?').run(n + 1, runId);
     }
     const passedCount = rows.filter((r) => r.passed).length;
@@ -256,7 +300,7 @@ export async function runSearch(ctx: ModeContext, runId: string) {
     for (const [n, f] of finalists.entries()) {
       progress(`one-time test of finalist ${n + 1} of ${finalists.length} on ${SEARCH_RULES.holdoutStart} onward`);
       await yieldLoop();
-      const h = simulatePortfolio(f.template, f.params, bars, { ...simOpts, tradeFrom: SEARCH_RULES.holdoutStart });
+      const h = simulatePortfolio(f.template, f.params, bars, { ...simOpts, tradeFrom: SEARCH_RULES.holdoutStart, alt: altAll, overlay: f.overlay });
       const pass = holdoutPasses(h.stats);
       const wrote = db.prepare('UPDATE search_tests SET holdout = ?, holdout_at = ? WHERE id = ? AND holdout IS NULL')
         .run(JSON.stringify({ ...h.stats, start: h.start, end: h.end, halts: h.halts, passed: pass, equityCurve: h.equityCurve.filter((_, i, a) => i % 5 === 0 || i === a.length - 1) }), now(), f.id);
@@ -270,6 +314,7 @@ export async function runSearch(ctx: ModeContext, runId: string) {
           rationale: `${RATIONALE[f.family]} | Pre-registered search ${runId}: through 2018 ${f.stats.trades} trades, PF ${f.stats.profitFactor.toFixed(2)}, expectancy ${f.stats.expectancyPct.toFixed(2)}%, max DD ${f.stats.maxDrawdownPct.toFixed(1)}%; 2019+ (one test) ${h.stats.trades} trades, PF ${h.stats.profitFactor.toFixed(2)}, expectancy ${h.stats.expectancyPct.toFixed(2)}%, max DD ${h.stats.maxDrawdownPct.toFixed(1)}%.`,
           createdBy: 'strategy-search',
           aiUsed: false,
+          overlay: f.overlay,
         });
         setStrategyStatus(mode, row.id, 'deployed', `Finalist of strategy search ${runId}; held up on 2019+ in its single test. Paper trading with your current risk limits.`);
         db.prepare('UPDATE search_tests SET strategy_id = ? WHERE id = ?').run(row.id, f.id);
@@ -307,7 +352,11 @@ export function searchSummary() {
     outcome: parseJson(r.outcome as string, null),
   }));
   const totalTested = (db.prepare("SELECT COUNT(*) n FROM search_tests WHERE mode = 'paper'").get() as { n: number }).n;
-  return { runs, totalTested, running: runningId, nextBar: { cumulativeTested: totalTested + searchCandidates().length, minTStat: requiredTStat(totalTested + searchCandidates().length) }, candidates: searchCandidates().length, rules: SEARCH_RULES };
+  const sets = (Object.keys(SEARCH_SETS) as SearchSet[]).map((k) => {
+    const n = candidatesFor(k).length;
+    return { key: k, ...SEARCH_SETS[k], candidates: n, nextBar: { cumulativeTested: totalTested + n, minTStat: requiredTStat(totalTested + n) } };
+  });
+  return { runs, totalTested, running: runningId, nextBar: sets[0].nextBar, candidates: sets[0].candidates, sets, rules: SEARCH_RULES };
 }
 
 export function searchTests(runId: string) {
@@ -317,6 +366,7 @@ export function searchTests(runId: string) {
     stats: parseJson(t.stats as string, null),
     fail_reasons: parseJson(t.fail_reasons as string, []),
     holdout: parseJson(t.holdout as string, null),
+    overlay: parseJson(t.overlay as string, null),
     templateName: TEMPLATES[t.template as string]?.name ?? t.template,
   }));
 }

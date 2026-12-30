@@ -1,4 +1,5 @@
 import { getDb, newId, now, parseJson } from '../db.js';
+import type { Overlay } from '../data/altdata.js';
 import { askJson, type AiBudget } from '../ai/openai.js';
 import type { Mode } from '../config.js';
 import { randomParams, sanitizeParams, TEMPLATES } from '../engine/strategies.js';
@@ -19,13 +20,15 @@ export interface StrategyRow {
   status_reason: string | null;
   backtest_id: string | null;
   ai_used: number;
+  /** Research-data filters/ranking the strategy was tested with (null = none). */
+  overlay: Overlay | null;
 }
 
 export function loadStrategies(mode: Mode, status?: StrategyRow['status']): StrategyRow[] {
   const rows = (status
     ? getDb().prepare('SELECT * FROM strategies WHERE mode = ? AND status = ? ORDER BY created_at DESC').all(mode, status)
-    : getDb().prepare('SELECT * FROM strategies WHERE mode = ? ORDER BY created_at DESC').all(mode)) as (Omit<StrategyRow, 'params'> & { params: string })[];
-  return rows.map((r) => ({ ...r, params: parseJson(r.params, {}) }));
+    : getDb().prepare('SELECT * FROM strategies WHERE mode = ? ORDER BY created_at DESC').all(mode)) as (Omit<StrategyRow, 'params' | 'overlay'> & { params: string; overlay: string | null })[];
+  return rows.map((r) => ({ ...r, params: parseJson(r.params, {}), overlay: parseJson<Overlay | null>(r.overlay, null) }));
 }
 
 export function setStrategyStatus(mode: Mode, id: string, status: StrategyRow['status'], reason: string, extra: { backtestId?: string } = {}) {
@@ -46,12 +49,12 @@ export function pendingUserSuggestions(mode: Mode): StrategyRow[] {
 }
 
 /** Insert a validated strategy row (status 'proposed'). */
-export function insertStrategy(mode: Mode, p: { template: string; params: Record<string, number>; name?: string; rationale: string; createdBy: string; aiUsed: boolean }): StrategyRow {
+export function insertStrategy(mode: Mode, p: { template: string; params: Record<string, number>; name?: string; rationale: string; createdBy: string; aiUsed: boolean; overlay?: Overlay | null }): StrategyRow {
   const id = newId('strat');
   const name = (p.name || `${TEMPLATES[p.template].name} ${id.slice(-4)}`).slice(0, 80);
   getDb()
-    .prepare('INSERT INTO strategies(id, mode, name, template, params, status, rationale, created_by, created_at, ai_used) VALUES (?,?,?,?,?,?,?,?,?,?)')
-    .run(id, mode, name, p.template, JSON.stringify(p.params), 'proposed', p.rationale, p.createdBy, now(), p.aiUsed ? 1 : 0);
+    .prepare('INSERT INTO strategies(id, mode, name, template, params, status, rationale, created_by, created_at, ai_used, overlay) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+    .run(id, mode, name, p.template, JSON.stringify(p.params), 'proposed', p.rationale, p.createdBy, now(), p.aiUsed ? 1 : 0, p.overlay ? JSON.stringify(p.overlay) : null);
   return loadStrategies(mode).find((x) => x.id === id)!;
 }
 
@@ -66,7 +69,7 @@ export type Interpretation =
 export async function interpretSuggestion(text: string, budget: AiBudget): Promise<{ ok: true; data: Interpretation } | { ok: false; error: string }> {
   const templates = Object.values(TEMPLATES).map((t) => ({ id: t.id, name: t.name, description: t.description, params: t.params }));
   const ai = await askJson<Record<string, unknown>>(
-    `You are the Strategy Agent. A user describes a stock-trading idea in plain English. Translate it into ONE of the provided templates with parameters inside the allowed ranges. The system can only trade long (buy, then sell) on daily price/volume bars of large US stocks, with a stop-loss, a take-profit and a maximum holding time. It CAN compare a stock with a fixed partner stock in the same industry via the pairs_reversion template (use it for statistical arbitrage / pairs trading / relative value ideas, and list the short leg under notIncluded). It has NO fundamentals, earnings, news-based, intraday, options, shorting or leverage capability.
+    `You are the Strategy Agent. A user describes a stock-trading idea in plain English. Translate it into ONE of the provided templates with parameters inside the allowed ranges. The system can only trade long (buy, then sell) on daily price/volume bars of large US stocks, with a stop-loss, a take-profit and a maximum holding time. It CAN compare a stock with a fixed partner stock in the same industry via the pairs_reversion template (use it for statistical arbitrage / pairs trading / relative value ideas, and list the short leg under notIncluded). It CAN buy after company insiders (executives/directors) buy their own stock, via the insider_buy template (SEC Form 4 data). It has NO earnings, news-based, intraday, options, shorting or leverage capability.
 If the core of the idea fits a template, output {"fits":true,"template":id,"name":short name,"interpretation":"one or two plain sentences, for a beginner, saying exactly what the rules will do","notIncluded":["parts of the idea that cannot be implemented"],"params":{...}}.
 If the core of the idea cannot be expressed by any template, output {"fits":false,"explanation":"plain-English reason, and the closest thing the app can test instead"}. Never pretend an idea is implemented when it is not.`,
     JSON.stringify({ idea: text, templates }),

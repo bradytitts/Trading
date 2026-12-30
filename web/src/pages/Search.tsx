@@ -17,6 +17,82 @@ function StatRow({ s }: { s: any }) {
 }
 
 const paramText = (p: Record<string, number>) => Object.entries(p).map(([k, v]) => `${k} ${v}`).join(', ');
+const overlayText = (o: any) =>
+  !o ? '' : [o.quality && 'quality filter', o.shortFilter && 'heavy-shorting filter', o.ranking === 'combined' && 'ranked by combined score'].filter(Boolean).join(' · ');
+
+const SOURCE_LABEL: Record<string, string> = {
+  insider: 'Insider buying (SEC Form 4)',
+  fundamentals: 'Company quality (SEC yearly reports)',
+  short_volume: 'Short selling (FINRA daily short-sale volume)',
+};
+
+function sourceText(key: string, d: any) {
+  if (!d) return 'not downloaded yet';
+  if (d.error) return d.error;
+  if (key === 'insider') return `${d.purchases ?? 0} insider purchases${d.from ? `, filed ${d.from} → ${d.to}` : ''} (${d.loaded}/${d.quarters} quarters${d.missing ? `, ${d.missing} not published yet` : ''})`;
+  if (key === 'fundamentals') return `${d.companies ?? 0} companies, ${d.yearlyReports ?? 0} yearly reports${d.earliestFiled ? ` from ${d.earliestFiled}` : ''}${d.noCik?.length ? ` · no SEC ID for ${d.noCik.join(', ')}` : ''}`;
+  return `${d.rows ?? 0} stock-days${d.from ? `, ${d.from} → ${d.to}` : ''}${d.missing ? ` · ${d.missing} days without a file (holidays etc.)` : ''}`;
+}
+
+function ResearchData() {
+  const st = usePoll<any>('/paper/research-data', 10_000);
+  const [err, setErr] = useState<string | null>(null);
+  const [showBuys, setShowBuys] = useState(false);
+  const d = st.data;
+  const buys: any[] = d?.latestBuys ?? [];
+  return (
+    <Card title="Research data">
+      <div className="stack small">
+        <div className="muted">
+          Free public data, saved with the date it became public so tests never peek ahead. <b>Insider buying</b> comes from SEC Form 4 filings: executives and directors must report trades in their own company's stock within 2 business days. It's the same data sites like OpenInsider show. <b>Company quality</b> uses yearly revenue and profit from SEC filings. <b>Short selling</b> uses FINRA's daily short-sale volume, a daily stand-in for short interest.
+        </div>
+        {d && !d.secConfigured && (
+          <div className="warn-box">SEC data needs one Railway variable: <b>SEC_USER_AGENT</b>, set to an app name plus your contact email, e.g. <code>AI-Trading-Lab yourname@gmail.com</code>. The SEC asks every automated program to identify itself. Short-selling data works without it.</div>
+        )}
+        {d && Object.keys(SOURCE_LABEL).map((k) => {
+          const s = d.sources?.[k];
+          return (
+            <div key={k} className="row wrap">
+              <Badge kind={s?.ok ? 'ok' : s ? 'bad' : 'testing'}>{s?.ok ? 'ready' : s ? 'problem' : 'not yet'}</Badge>
+              <b>{SOURCE_LABEL[k]}</b>
+              <span className="muted">{sourceText(k, s?.detail)}{s?.updatedAt ? ` · updated ${time(s.updatedAt)}` : ''}</span>
+              {s?.detail?.errors?.length > 0 && <span className="neg">{s.detail.errors.slice(0, 3).join(' · ')}</span>}
+            </div>
+          );
+        })}
+        {d?.running && <div className="warn-box">Downloading: {d.running}</div>}
+        <ErrorBox error={err} />
+        <button className="btn" disabled={Boolean(d?.running)} onClick={async () => {
+          setErr(null);
+          try { await api('/paper/research-data/refresh', { method: 'POST' }); st.reload(); } catch (e) { setErr((e as Error).message); }
+        }}>{d?.running ? 'Downloading…' : 'Download research data'}</button>
+        <div className="muted">The first download takes a while (about 30–60 minutes: 10 years of SEC and FINRA files). You can leave the page. Later refreshes only fetch what's new, and run by themselves once a day while a strategy uses this data.</div>
+        {buys.length > 0 && (
+          <>
+            <div className="row wrap"><h3>Latest insider purchases</h3><button className="btn sm ghost" onClick={() => setShowBuys(!showBuys)}>{showBuys ? 'Hide' : 'Show'}</button></div>
+            {showBuys && (
+              <div className="table-wrap">
+                <table>
+                  <thead><tr><th>Stock</th><th>Filed</th><th>Who</th><th className="r">Bought</th></tr></thead>
+                  <tbody>
+                    {buys.map((b, i) => (
+                      <tr key={i}>
+                        <td><b>{b.symbol}</b></td>
+                        <td>{b.filed}</td>
+                        <td><div>{b.owner_name}</div><div className="muted small">{b.relationship}</div></td>
+                        <td className="r">${num(b.value, 0)}<div className="muted small">{num(b.shares, 0)} @ ${num(b.price)}</div></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </Card>
+  );
+}
 
 export default function Search() {
   const { mode, status } = useApp();
@@ -52,10 +128,15 @@ export default function Search() {
           )}
           <div>Strategies tested so far (all searches): <b>{sum.data?.totalTested ?? '—'}</b></div>
           <ErrorBox error={err} />
-          <button className="btn primary" disabled={!status?.modes.paper.configured || Boolean(sum.data?.running)} onClick={async () => {
-            setErr(null);
-            try { const r = await api('/paper/search/run', { method: 'POST' }); setRunId(r.runId); sum.reload(); } catch (e) { setErr((e as Error).message); }
-          }}>{sum.data?.running ? 'Search running…' : 'Run strategy search (paper)'}</button>
+          {(sum.data?.sets ?? []).map((s: any) => (
+            <div key={s.key} className="stack">
+              <button className={`btn ${s.key === 'core' ? 'primary' : ''}`} disabled={!status?.modes.paper.configured || Boolean(sum.data?.running)} onClick={async () => {
+                setErr(null);
+                try { const r = await api('/paper/search/run', { method: 'POST', body: { set: s.key } }); setRunId(r.runId); sum.reload(); } catch (e) { setErr((e as Error).message); }
+              }}>{sum.data?.running ? 'Search running…' : `Run search: ${s.label}`}</button>
+              <div className="muted">Running it makes the bar t ≥ {num(s.nextBar.minTStat)} ({s.nextBar.cumulativeTested} tested in total).{s.key === 'research' ? ' Needs the research data below to be downloaded first.' : ''}</div>
+            </div>
+          ))}
           <div className="muted">Takes a few minutes (downloads ~10 years of daily prices for ~170 symbols). You can leave the page.</div>
         </div>
       </Card>
@@ -83,6 +164,7 @@ export default function Search() {
               <div key={f.id} className="card-inner stack">
                 <div className="row wrap"><b>{f.templateName}</b> <Badge kind={f.holdout?.passed ? 'ok' : 'bad'}>{f.holdout ? (f.holdout.passed ? 'held up on 2019+' : 'failed on 2019+') : 'awaiting one-time test'}</Badge>{f.strategy_id && <Badge kind="ai">paper trading</Badge>}</div>
                 <div className="muted">{paramText(f.params)}</div>
+                {f.overlay && <div className="muted">Data filters: {overlayText(f.overlay)}</div>}
                 <div className="muted">Why it might work: {f.rationale}</div>
                 <div>Through 2018: <StatRow s={f.stats} /></div>
                 <div>2019 onward (single test): <StatRow s={f.holdout} /></div>
@@ -102,7 +184,7 @@ export default function Search() {
                     {list.map((t) => (
                       <tr key={t.id}>
                         <td>{t.seq}</td>
-                        <td><div>{t.templateName}</div><div className="muted small">{paramText(t.params)}</div></td>
+                        <td><div>{t.templateName}{t.overlay ? ` + ${overlayText(t.overlay)}` : ''}</div><div className="muted small">{paramText(t.params)}</div></td>
                         <td className="r">{t.stats?.trades}</td>
                         <td className="r">{num(t.stats?.profitFactor)}</td>
                         <td className="r">{pct(t.stats?.expectancyPct)}</td>
@@ -118,6 +200,8 @@ export default function Search() {
           </div>
         </Card>
       )}
+
+      <ResearchData />
 
       {runs.length > 1 && (
         <Card title="Earlier searches">

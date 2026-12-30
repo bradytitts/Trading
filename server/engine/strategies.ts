@@ -1,6 +1,7 @@
 import type { Bar } from '../broker/types.js';
 import { atrSeries, rsiSeries, smaSeries } from './indicators.js';
 import { BACKTEST_BASKET, PAIR_SYMBOLS } from '../agents/universe.js';
+import type { AltSeries } from '../data/altdata.js';
 
 export interface ParamSpec {
   min: number;
@@ -15,9 +16,11 @@ export interface StrategyTemplate {
   description: string;
   params: Record<string, ParamSpec>;
   /** Returns entry signal per bar (evaluated at the bar's close; entry next open). */
-  signals(bars: Bar[], p: Record<string, number>, peer?: Bar[]): boolean[];
+  signals(bars: Bar[], p: Record<string, number>, peer?: Bar[], alt?: AltSeries): boolean[];
   /** Optional strategy exit signal per bar (evaluated at the close; exit next open). */
-  exitSignals?(bars: Bar[], p: Record<string, number>, peer?: Bar[]): boolean[];
+  exitSignals?(bars: Bar[], p: Record<string, number>, peer?: Bar[], alt?: AltSeries): boolean[];
+  /** Needs research data (insider purchases etc.). */
+  needsAlt?: boolean;
   /** If set, the strategy can only trade (and is only backtested on) these symbols. */
   universe?: string[];
   /** Pair strategies need the partner stock's bars. */
@@ -180,6 +183,41 @@ export const TEMPLATES: Record<string, StrategyTemplate> = {
       return c.map((x, i) => m[i] !== null && x > (m[i] as number));
     },
   },
+  insider_buy: {
+    id: 'insider_buy',
+    name: 'Insider buying',
+    description:
+      "Buy after the company's own executives or directors buy its stock on the open market with their own money (SEC Form 4, code P), counted from the day the filing became public. Several different insiders buying close together (a \"cluster\") is the strongest version.",
+    needsAlt: true,
+    params: {
+      minInsiders: { min: 1, max: 5, int: true, description: 'Different insiders who must have bought' },
+      windowDays: { min: 5, max: 60, int: true, description: '...within this many calendar days (by filing date)' },
+      minValue: { min: 0, max: 5_000_000, int: true, description: 'Total dollars bought by insiders in the window, at least' },
+      ...EXIT_PARAMS,
+    },
+    signals(bars, p, _peer, alt) {
+      const out = new Array(bars.length).fill(false);
+      if (!alt?.purchases.length) return out;
+      const P = alt.purchases;
+      let hi = 0;
+      let prevDay = '';
+      for (let i = 0; i < bars.length; i++) {
+        const d = bars[i].t.slice(0, 10);
+        const before = hi;
+        while (hi < P.length && P[hi].filed <= d) hi++;
+        // Fire only on a bar where a new filing became public (since the previous bar).
+        const fresh = P.slice(before, hi).some((x) => x.filed > prevDay);
+        prevDay = d;
+        if (!fresh) continue;
+        const from = new Date(Date.parse(d) - p.windowDays * 86_400_000).toISOString().slice(0, 10);
+        const win = P.slice(0, hi).filter((x) => x.filed > from);
+        const owners = new Set(win.map((x) => x.owner || `${x.filed}:${x.value}`));
+        const dollars = win.reduce((a, x) => a + x.value, 0);
+        out[i] = owners.size >= p.minInsiders && dollars >= p.minValue;
+      }
+      return out;
+    },
+  },
   pairs_reversion: {
     id: 'pairs_reversion',
     name: 'Pairs reversion (long-only)',
@@ -266,10 +304,10 @@ export function latestExitSignal(templateId: string, params: Record<string, numb
 }
 
 /** Whether the strategy signals an entry on the most recent completed bar. */
-export function latestSignal(templateId: string, params: Record<string, number>, bars: Bar[], peer?: Bar[]): { signal: boolean; atr: number | null; close: number } {
+export function latestSignal(templateId: string, params: Record<string, number>, bars: Bar[], peer?: Bar[], alt?: AltSeries): { signal: boolean; atr: number | null; close: number } {
   const t = TEMPLATES[templateId];
   if (t.needsPeer && (!peer?.length || peer.at(-1)!.t.slice(0, 10) !== bars.at(-1)!.t.slice(0, 10))) return { signal: false, atr: null, close: bars[bars.length - 1].c };
-  const sig = t.signals(bars, params, peer);
+  const sig = t.signals(bars, params, peer, alt);
   const atr = atrSeries(bars, 14);
   const i = bars.length - 1;
   return { signal: Boolean(sig[i]), atr: atr[i], close: bars[i].c };

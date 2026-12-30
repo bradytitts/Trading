@@ -5,6 +5,7 @@ import type { RiskLimits } from './state.js';
 import { rsi2Series, TEMPLATES } from './strategies.js';
 import { trailingStop, type Costs } from './backtester.js';
 import { PARTNER } from '../agents/universe.js';
+import { combinedScore, overlayBlocks, type AltSeries, type Overlay } from '../data/altdata.js';
 
 /**
  * Portfolio-level backtest that runs every simulated order through the SAME risk engine
@@ -31,6 +32,10 @@ export interface SimOptions {
    * assumes you do that after this many trading days (new entries blocked meanwhile).
    */
   haltResetDays: number;
+  /** Research data per symbol (insider purchases, quality, short selling), point-in-time. */
+  alt?: Record<string, AltSeries>;
+  /** Data filters and ranking the strategy is tested with. */
+  overlay?: Overlay | null;
 }
 
 export interface SimTrade {
@@ -87,7 +92,7 @@ interface Prepared {
   lastDate: string;
 }
 
-function prepare(templateId: string, p: Record<string, number>, barsBySymbol: Record<string, Bar[]>): Record<string, Prepared> {
+function prepare(templateId: string, p: Record<string, number>, barsBySymbol: Record<string, Bar[]>, alt?: Record<string, AltSeries>): Record<string, Prepared> {
   const t = TEMPLATES[templateId];
   const out: Record<string, Prepared> = {};
   for (const [sym, bars] of Object.entries(barsBySymbol)) {
@@ -105,8 +110,8 @@ function prepare(templateId: string, p: Record<string, number>, barsBySymbol: Re
     out[sym] = {
       bars,
       idx: new Map(bars.map((b, i) => [day(b.t), i])),
-      sig: t.signals(bars, p, peer),
-      exitSig: t.exitSignals?.(bars, p, peer) ?? null,
+      sig: t.signals(bars, p, peer, alt?.[sym]),
+      exitSig: t.exitSignals?.(bars, p, peer, alt?.[sym]) ?? null,
       atr: atrSeries(bars, 14),
       rsi2: rsi2Series(bars),
       adv,
@@ -134,7 +139,7 @@ interface Open {
 export function simulatePortfolio(templateId: string, params: Record<string, number>, barsBySymbol: Record<string, Bar[]>, o: SimOptions): SimResult {
   const L = o.limits;
   const slip = o.costs.slippageBps / 10_000;
-  const data = prepare(templateId, params, barsBySymbol);
+  const data = prepare(templateId, params, barsBySymbol, o.alt);
   const syms = Object.keys(data);
   const calendar = [...new Set(syms.flatMap((s) => data[s].bars.map((b) => day(b.t))))].sort();
 
@@ -205,7 +210,17 @@ export function simulatePortfolio(templateId: string, params: Record<string, num
         const P = data[sym];
         const i = P.idx.get(d);
         if (i === undefined || i < 1 || !P.sig[i - 1] || P.atr[i - 1] === null) continue;
-        cands.push({ sym, i, rank: P.rsi2[i - 1] ?? 101 });
+        const blocked = overlayBlocks(o.overlay, o.alt?.[sym], i - 1);
+        if (blocked) {
+          skip(blocked);
+          continue;
+        }
+        const a = o.alt?.[sym];
+        const rank =
+          o.overlay?.ranking === 'combined'
+            ? -combinedScore({ rsi2: P.rsi2[i - 1], buyers30: a?.buyers30[i - 1] ?? 0, qualityOk: a?.qualityOk[i - 1] ?? null, shortPct: a?.shortPct[i - 1] ?? null }).total
+            : (P.rsi2[i - 1] ?? 101);
+        cands.push({ sym, i, rank });
       }
       signals += cands.length;
       cands.sort((a, b) => a.rank - b.rank);
