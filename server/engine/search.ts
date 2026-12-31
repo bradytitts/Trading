@@ -44,6 +44,7 @@ const RATIONALE: Record<string, string> = {
   ma_cross: 'Trend following: information diffuses slowly, so established trends tend to persist for weeks to months.',
   momentum: 'Momentum effect (documented across markets for decades): recent strong performers tend to keep outperforming in the short to medium term.',
   pairs_reversion: 'Relative mispricing: two economically linked companies are exposed to the same drivers, so an unusual gap between them tends to close.',
+  ict_sweep_fvg: 'Stop-runs and forced liquidation: a drop below an obvious prior low triggers clustered stop-loss sell orders; when that selling is absorbed and price reverses with force, the move often continues as short-term traders who sold are squeezed back in. (Popularized by ICT as a sell-side liquidity sweep, market structure shift and fair value gap.)',
   insider_buy: 'Insiders know their own company best. Open-market purchases with their own money (unlike sales, which happen for many reasons) have historically been followed by above-average returns, strongest when several insiders buy together.',
   insider_quality: 'Insider buying, restricted to companies that are profitable with non-shrinking sales, so insiders are less likely to be buying a falling knife.',
   rsi2_quality: 'Short-term overreaction (RSI(2)) in companies that are profitable and growing: a sell-off in a healthy business is more likely to be noise than news.',
@@ -65,8 +66,9 @@ function grid(template: string, axes: Record<string, number[]>, fixed: Record<st
  * Fewer candidates keeps the significance bar reachable without lowering any rule.
  */
 export const CANDIDATE_SET = 'six-families-x2-v1';
-export type SearchSet = 'core' | 'research';
+export type SearchSet = 'core' | 'research' | 'ict';
 export const SEARCH_SETS: Record<SearchSet, { id: string; label: string }> = {
+  ict: { id: 'ict-2022-daily-v1', label: 'ICT liquidity sweep + fair value gap (2)' },
   core: { id: CANDIDATE_SET, label: 'Price-based strategies (12)' },
   research: { id: 'research-data-v1', label: 'Insider buying, quality, short selling & combined score (6)' },
 };
@@ -88,7 +90,19 @@ export function researchCandidates(): Cand[] {
     { family: 'combined_score', template: 'rsi2', params: rsi2, overlay: { quality: true, shortFilter: true, ranking: 'combined' } },
   ];
 }
-export const candidatesFor = (set: SearchSet) => (set === 'research' ? researchCandidates() : searchCandidates());
+/**
+ * ICT 2022-mentorship model, translated to the app's long-only daily bars, fixed in advance.
+ * Exits: stop 2 ATR (about below the swept low), target 4 ATR (about the next buy-side
+ * liquidity, 2R as ICT teaches), out after 20 days.
+ */
+export function ictCandidates(): Cand[] {
+  const base = { setupWindow: 10, displacementAtr: 1, stopAtr: 2, targetAtr: 4, maxHoldDays: 20 };
+  return [
+    { family: 'ict_sweep_fvg', template: 'ict_sweep_fvg', params: { ...base, swingLookback: 20 } },
+    { family: 'ict_sweep_fvg', template: 'ict_sweep_fvg', params: { ...base, swingLookback: 40 } },
+  ];
+}
+export const candidatesFor = (set: SearchSet) => (set === 'research' ? researchCandidates() : set === 'ict' ? ictCandidates() : searchCandidates());
 
 export function searchCandidates(): Cand[] {
   const c = (template: string, params: Record<string, number>): Cand => ({ family: template, template, params });

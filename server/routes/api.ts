@@ -426,7 +426,7 @@ export function apiRouter() {
   });
   m.post('/search/run', (req, res) => {
     if (!paperOnly(req, res)) return;
-    const set = req.body?.set === 'research' ? 'research' : 'core';
+    const set = req.body?.set === 'research' ? 'research' : req.body?.set === 'ict' ? 'ict' : 'core';
     const r = startSearch(set);
     if (!r.ok) return res.status(409).json({ error: r.error });
     audit('paper', 'user', 'search_started', { runId: r.runId, set });

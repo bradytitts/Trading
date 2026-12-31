@@ -183,6 +183,58 @@ export const TEMPLATES: Record<string, StrategyTemplate> = {
       return c.map((x, i) => m[i] !== null && x > (m[i] as number));
     },
   },
+  ict_sweep_fvg: {
+    id: 'ict_sweep_fvg',
+    name: 'Liquidity sweep + fair value gap (ICT-style)',
+    description:
+      'ICT 2022-mentorship model, long side, daily bars: price runs below an old low (sweeps sell-side liquidity) and closes back above it; then a strong up candle (displacement) breaks the last short-term high (market structure shift) and leaves a fair value gap (a gap between the high two bars back and the next bar\'s low). Buy the first pullback into that gap while price is in the lower half (discount) of the range.',
+    params: {
+      swingLookback: { min: 10, max: 60, int: true, description: 'The swept low is the lowest low of this many prior days (sell-side liquidity)' },
+      setupWindow: { min: 4, max: 20, int: true, description: 'The whole setup must happen within this many days of the sweep' },
+      displacementAtr: { min: 0.5, max: 3, int: false, description: 'Displacement candle body at least this many ATR(14)' },
+      ...EXIT_PARAMS,
+    },
+    signals(bars, p) {
+      const n = bars.length;
+      const out = new Array(n).fill(false);
+      const atr = atrSeries(bars, 14);
+      const L = p.swingLookback;
+      const W = p.setupWindow;
+      for (let i = L + 3; i < n; i++) {
+        // Look for the most recent valid setup ending at bar i.
+        for (let s = i - 3; s >= Math.max(L, i - W); s--) {
+          let prevLow = Infinity;
+          for (let k = s - L; k < s; k++) prevLow = Math.min(prevLow, bars[k].l);
+          // 1. Sweep: trades below the old low, closes back above it.
+          if (!(bars[s].l < prevLow && bars[s].c > prevLow)) continue;
+          let shortHigh = -Infinity;
+          for (let k = Math.max(0, s - 5); k < s; k++) shortHigh = Math.max(shortHigh, bars[k].h);
+          // 2. Displacement + market structure shift + fair value gap (bars d-1, d, d+1).
+          let found = false;
+          for (let d = s + 1; d + 2 <= i && !found; d++) {
+            const a = atr[d];
+            const body = bars[d].c - bars[d].o;
+            if (a === null || body < p.displacementAtr * a || bars[d].c <= shortHigh) continue;
+            const fvgBottom = bars[d - 1].h;
+            const fvgTop = bars[d + 1].l;
+            if (!(fvgTop > fvgBottom)) continue;
+            found = true;
+            // 3. Entry: FIRST pullback into the gap (after it formed) that holds above its bottom.
+            let touchedBefore = false;
+            for (let k = d + 2; k < i; k++) if (bars[k].l <= fvgTop) touchedBefore = true;
+            if (touchedBefore || bars[i].l > fvgTop || bars[i].c < fvgBottom) break;
+            // 4. Discount: below the middle of the range from the sweep low to the highest high since.
+            let rangeHigh = -Infinity;
+            for (let k = s; k < i; k++) rangeHigh = Math.max(rangeHigh, bars[k].h);
+            const eq = (rangeHigh + bars[s].l) / 2;
+            if (bars[i].l <= eq) out[i] = true;
+          }
+          if (found) break;
+        }
+      }
+      return out;
+    },
+  },
   insider_buy: {
     id: 'insider_buy',
     name: 'Insider buying',
