@@ -21,7 +21,7 @@ import {
   clearRiskHalt, getEngineSettings, getHalt, getLimits, getLiveActivation, getPeakEquity, keyFingerprint, LIMIT_BOUNDS, ENGINE_BOUNDS, limitsHash,
   liveOrderGate, resetPeakEquity, setEmergency, setEngineSettings, setLimitsByHuman, setLiveActivation, validateLimits,
 } from '../engine/state.js';
-import { backtestSymbols, sanitizeParams, TEMPLATES } from '../engine/strategies.js';
+import { backtestSymbols, sanitizeParams, TEMPLATES, dailyTemplates } from '../engine/strategies.js';
 import { tradesByStatus, type TradeRow } from '../engine/trades.js';
 
 type H = (req: Request, res: Response) => Promise<unknown> | unknown;
@@ -103,7 +103,7 @@ export function apiRouter() {
     });
   });
 
-  r.get('/templates', (_req, res) => res.json({ templates: Object.values(TEMPLATES).map(({ signals: _s, ...t }) => t), qualification: QUALIFICATION, robustness: ROBUSTNESS, retirement: RETIREMENT }));
+  r.get('/templates', (_req, res) => res.json({ templates: dailyTemplates().map(({ signals: _s, ...t }) => t), qualification: QUALIFICATION, robustness: ROBUSTNESS, retirement: RETIREMENT }));
 
   r.get('/audit', (req, res) => {
     const mode = isMode(req.query.mode) ? req.query.mode : null;
@@ -426,7 +426,7 @@ export function apiRouter() {
   });
   m.post('/search/run', (req, res) => {
     if (!paperOnly(req, res)) return;
-    const set = req.body?.set === 'research' ? 'research' : req.body?.set === 'ict' ? 'ict' : 'core';
+    const set = (['research', 'ict', 'silver'] as const).find((x) => x === req.body?.set) ?? 'core';
     const r = startSearch(set);
     if (!r.ok) return res.status(409).json({ error: r.error });
     audit('paper', 'user', 'search_started', { runId: r.runId, set });

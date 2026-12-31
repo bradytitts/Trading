@@ -134,7 +134,7 @@ export default function Search() {
                 setErr(null);
                 try { const r = await api('/paper/search/run', { method: 'POST', body: { set: s.key } }); setRunId(r.runId); sum.reload(); } catch (e) { setErr((e as Error).message); }
               }}>{sum.data?.running ? 'Search running…' : `Run search: ${s.label}`}</button>
-              <div className="muted">Running it makes the bar t ≥ {num(s.nextBar.minTStat)} ({s.nextBar.cumulativeTested} tested in total).{s.key === 'research' ? ' Needs the research data below to be downloaded first.' : ''}</div>
+              <div className="muted">Running it makes the bar t ≥ {num(s.nextBar.minTStat)} ({s.nextBar.cumulativeTested} tested in total).{s.key === 'research' ? ' Needs the research data below to be downloaded first.' : ''}{s.key === 'silver' ? ' Downloads 1-minute bars for QQQ and SPY since 2016 (about 5–15 minutes). If a version passes, it trades in paper between 10 and 11am New York time and always closes by 3:55pm.' : ''}</div>
             </div>
           ))}
           <div className="muted">Takes a few minutes (downloads ~10 years of daily prices for ~170 symbols). You can leave the page.</div>

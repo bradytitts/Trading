@@ -1,4 +1,5 @@
 import { MODES, type Mode } from '../config.js';
+import { silverBulletTick, silverStrategies } from './intraday.js';
 import type { Bar } from '../broker/types.js';
 import { altSeriesFromDb, altStatus, startAltRefresh, combinedScore, overlayBlocks, type AltSeries } from '../data/altdata.js';
 import { audit, getDb, getSetting, newId, now, setSetting } from '../db.js';
@@ -428,6 +429,12 @@ const since = (iso: string | null) => (iso ? Date.now() - Date.parse(iso) : Infi
 export async function schedulerTick() {
   for (const mode of MODES) {
     const eng = getEngineSettings(mode);
+    // Silver Bullet runs every minute while the market is open. With autopilot off it places no
+    // new entries, but still cancels unfilled entries at 11:00 and closes its own positions at
+    // 15:55: that end-of-day exit is part of the strategy, and the protective orders stay until then.
+    if (getContext(mode) && silverStrategies(mode).length && (await marketOpen(mode))) {
+      void silverBulletTick(mode, Date.now(), eng.autopilot).catch((e) => post(mode, null, 'system', 'error', `Silver Bullet loop failed: ${(e as Error).message}`));
+    }
     if (!eng.autopilot || !getContext(mode) || running.get(mode)) continue;
     const open = await marketOpen(mode);
     if (open === null) continue;

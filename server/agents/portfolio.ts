@@ -1,3 +1,4 @@
+import type { Mode } from '../config.js';
 import { getDb, parseJson } from '../db.js';
 import { askJson, type AiBudget } from '../ai/openai.js';
 import type { Position } from '../broker/types.js';
@@ -55,6 +56,11 @@ export async function exitTrade(ctx: ModeContext, cycleId: string | null, t: Tra
   return { ok: r.status === 'submitted', error: r.status === 'rejected' ? r.error : null };
 }
 
+function isIntradayStrategy(mode: Mode, id: string) {
+  const r = getDb().prepare('SELECT template FROM strategies WHERE id = ? AND mode = ?').get(id, mode) as { template: string } | undefined;
+  return Boolean(r && TEMPLATES[r.template]?.intraday);
+}
+
 /** Portfolio Manager: re-evaluates every open position each monitoring cycle. */
 export async function reviewPositions(ctx: ModeContext, cycleId: string, riskState: RiskState, opts: { aiReview: boolean; budget: AiBudget; marketOpen: boolean }) {
   const mode = ctx.mode;
@@ -97,6 +103,10 @@ export async function reviewPositions(ctx: ModeContext, cycleId: string, riskSta
       }
       continue;
     }
+    // Intraday strategies (Silver Bullet) manage their own exits: bracket target/stop and the
+    // 15:55 close. No daily time stop, trailing stop or AI exit review here; the protective-stop
+    // check above still applies.
+    if (t.strategy_id && isIntradayStrategy(mode, t.strategy_id)) continue;
     // Strategy's own exit rule (e.g. pairs: the gap to the partner stock has closed).
     if (t.strategy_id) {
       const strat = getDb().prepare('SELECT template, params FROM strategies WHERE id = ? AND mode = ?').get(t.strategy_id, mode) as { template: string; params: string } | undefined;

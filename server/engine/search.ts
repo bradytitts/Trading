@@ -8,6 +8,7 @@ import { getContext, type ModeContext } from './context.js';
 import { getEngineSettings, getLimits } from './state.js';
 import { sanitizeParams, TEMPLATES } from './strategies.js';
 import { simulatePortfolio, type SimStats } from './portfolioSim.js';
+import { simulateSilverBullet, toDays, SB_SYMBOLS, type DayBars, type SbParams } from './silverBullet.js';
 import { altReadyForSearch, altSeriesForAll, type AltSeries, type Overlay } from '../data/altdata.js';
 
 /**
@@ -44,6 +45,7 @@ const RATIONALE: Record<string, string> = {
   ma_cross: 'Trend following: information diffuses slowly, so established trends tend to persist for weeks to months.',
   momentum: 'Momentum effect (documented across markets for decades): recent strong performers tend to keep outperforming in the short to medium term.',
   pairs_reversion: 'Relative mispricing: two economically linked companies are exposed to the same drivers, so an unusual gap between them tends to close.',
+  silver_bullet: 'Stop-runs during the most active trading hour: the 10–11am New York window follows the opening auction and economic releases, when large orders sweep the morning lows (triggering clustered stop-losses) before the real move. A fast reversal that leaves a price gap suggests those sellers were absorbed. (ICT Silver Bullet.)',
   ict_sweep_fvg: 'Stop-runs and forced liquidation: a drop below an obvious prior low triggers clustered stop-loss sell orders; when that selling is absorbed and price reverses with force, the move often continues as short-term traders who sold are squeezed back in. (Popularized by ICT as a sell-side liquidity sweep, market structure shift and fair value gap.)',
   insider_buy: 'Insiders know their own company best. Open-market purchases with their own money (unlike sales, which happen for many reasons) have historically been followed by above-average returns, strongest when several insiders buy together.',
   insider_quality: 'Insider buying, restricted to companies that are profitable with non-shrinking sales, so insiders are less likely to be buying a falling knife.',
@@ -66,9 +68,10 @@ function grid(template: string, axes: Record<string, number[]>, fixed: Record<st
  * Fewer candidates keeps the significance bar reachable without lowering any rule.
  */
 export const CANDIDATE_SET = 'six-families-x2-v1';
-export type SearchSet = 'core' | 'research' | 'ict';
+export type SearchSet = 'core' | 'research' | 'ict' | 'silver';
 export const SEARCH_SETS: Record<SearchSet, { id: string; label: string }> = {
   ict: { id: 'ict-2022-daily-v1', label: 'ICT liquidity sweep + fair value gap (2)' },
+  silver: { id: 'silver-bullet-v1', label: 'ICT Silver Bullet, intraday QQQ/SPY (2)' },
   core: { id: CANDIDATE_SET, label: 'Price-based strategies (12)' },
   research: { id: 'research-data-v1', label: 'Insider buying, quality, short selling & combined score (6)' },
 };
@@ -102,7 +105,37 @@ export function ictCandidates(): Cand[] {
     { family: 'ict_sweep_fvg', template: 'ict_sweep_fvg', params: { ...base, swingLookback: 40 } },
   ];
 }
-export const candidatesFor = (set: SearchSet) => (set === 'research' ? researchCandidates() : set === 'ict' ? ictCandidates() : searchCandidates());
+/** ICT Silver Bullet on minute bars, fixed in advance: 1-minute and 5-minute chart versions, 2R minimum. */
+export function silverCandidates(): Cand[] {
+  return [
+    { family: 'silver_bullet', template: 'silver_bullet', params: { timeframe: 1, minRR: 2 } },
+    { family: 'silver_bullet', template: 'silver_bullet', params: { timeframe: 5, minRR: 2 } },
+  ];
+}
+export const candidatesFor = (set: SearchSet) =>
+  set === 'research' ? researchCandidates() : set === 'ict' ? ictCandidates() : set === 'silver' ? silverCandidates() : searchCandidates();
+
+/** 1-minute history for QQQ and SPY from 2016, fetched a year at a time and kept compact. */
+export async function loadIntradayData(ctx: ModeContext, progress: (s: string) => void) {
+  const days: Record<string, DayBars[]> = {};
+  const endAll = new Date(Date.now() - 20 * 60_000);
+  for (let y = 2016; y <= endAll.getUTCFullYear(); y++) {
+    for (let q = 0; q < 4; q++) {
+      const start = new Date(Date.UTC(y, q * 3, 1));
+      if (start > endAll) break;
+      const end = new Date(Math.min(Date.UTC(y, q * 3 + 3, 1) - 1, endAll.getTime()));
+      progress(`downloading 1-minute bars for QQQ and SPY: ${y} Q${q + 1}`);
+      const raw = await ctx.data.getIntradayBars(SB_SYMBOLS, '1Min', start, end, 'sip');
+      for (const [s, b] of Object.entries(raw)) (days[s] ??= []).push(...toDays(b));
+      await yieldLoop();
+    }
+  }
+  const all = Object.values(days).flat().map((d) => d.date).sort();
+  return {
+    days,
+    universe: { requested: SB_SYMBOLS.length, withData: Object.keys(days).length, missing: SB_SYMBOLS.filter((s) => !days[s]?.length), delistedRequested: 0, delistedWithData: [], earliestData: all[0] ?? null, notes: [`${all.length} symbol-days of regular-hours 1-minute bars (SIP, all exchanges).`] },
+  };
+}
 
 export function searchCandidates(): Cand[] {
   const c = (template: string, params: Record<string, number>): Cand => ({ family: template, template, params });
@@ -265,11 +298,22 @@ export async function runSearch(ctx: ModeContext, runId: string, set: SearchSet 
   const progress = (p: string) => db.prepare('UPDATE search_runs SET progress = ? WHERE id = ?').run(p, runId);
   post(mode, null, 'backtest', 'observation', `Strategy search started: ${cands.length} pre-registered candidates, tested on data through ${SEARCH_RULES.searchEnd} with your risk limits. ${cumulative} strategies tested in total so far, so finalists need a t-statistic of ${bar.minTStat.toFixed(2)}+.`);
   try {
-    const { bars, universe } = await loadSearchData(ctx);
-    db.prepare('UPDATE search_runs SET universe = ? WHERE id = ?').run(JSON.stringify(universe), runId);
-    const searchBars = truncate(bars, SEARCH_RULES.searchEnd);
-    if (!Object.keys(searchBars).length) throw new Error(`No price data on or before ${SEARCH_RULES.searchEnd} was returned`);
     const simOpts = { limits, costs, startingEquity: eng.startingBalance, haltResetDays: SEARCH_RULES.haltResetDays };
+    let bars: Record<string, Bar[]> = {};
+    let searchBars: Record<string, Bar[]> = {};
+    let minuteDays: Record<string, DayBars[]> = {};
+    if (set === 'silver') {
+      const r = await loadIntradayData(ctx, progress);
+      minuteDays = r.days;
+      db.prepare('UPDATE search_runs SET universe = ? WHERE id = ?').run(JSON.stringify(r.universe), runId);
+      if (!Object.values(minuteDays).some((d) => d.some((x) => x.date <= SEARCH_RULES.searchEnd))) throw new Error(`No minute data on or before ${SEARCH_RULES.searchEnd} was returned`);
+    } else {
+      const r = await loadSearchData(ctx);
+      bars = r.bars;
+      db.prepare('UPDATE search_runs SET universe = ? WHERE id = ?').run(JSON.stringify(r.universe), runId);
+      searchBars = truncate(bars, SEARCH_RULES.searchEnd);
+      if (!Object.keys(searchBars).length) throw new Error(`No price data on or before ${SEARCH_RULES.searchEnd} was returned`);
+    }
     // Research data, aligned point-in-time to each period's bars (built separately so nothing after 2018 leaks in).
     let altSearch: Record<string, AltSeries> | undefined;
     let altAll: Record<string, AltSeries> | undefined;
@@ -290,7 +334,9 @@ export async function runSearch(ctx: ModeContext, runId: string, set: SearchSet 
       const sp = sanitizeParams(c.template, c.params);
       const params = sp.ok ? sp.params : c.params;
       const rationale = RATIONALE[c.family] ?? '';
-      const r = simulatePortfolio(c.template, params, searchBars, { ...simOpts, alt: altSearch, overlay: c.overlay ?? null });
+      const r = set === 'silver'
+        ? simulateSilverBullet(minuteDays, params as unknown as SbParams, { ...simOpts, tradeTo: SEARCH_RULES.searchEnd })
+        : simulatePortfolio(c.template, params, searchBars, { ...simOpts, alt: altSearch, overlay: c.overlay ?? null });
       const v = evaluateCandidate(r.stats, bar, rationale);
       const res = insert.run(runId, mode, n + 1, c.family, c.template, JSON.stringify(params), rationale, JSON.stringify({ ...r.stats, start: r.start, end: r.end, halts: r.halts }), v.passed ? 1 : 0, JSON.stringify(v.fails), v.score, now(), c.overlay ? JSON.stringify(c.overlay) : null);
       rows.push({ id: Number(res.lastInsertRowid), family: c.family, template: c.template, params, overlay: c.overlay ?? null, passed: v.passed, score: v.score, stats: r.stats });
@@ -314,7 +360,9 @@ export async function runSearch(ctx: ModeContext, runId: string, set: SearchSet 
     for (const [n, f] of finalists.entries()) {
       progress(`one-time test of finalist ${n + 1} of ${finalists.length} on ${SEARCH_RULES.holdoutStart} onward`);
       await yieldLoop();
-      const h = simulatePortfolio(f.template, f.params, bars, { ...simOpts, tradeFrom: SEARCH_RULES.holdoutStart, alt: altAll, overlay: f.overlay });
+      const h = set === 'silver'
+        ? simulateSilverBullet(minuteDays, f.params as unknown as SbParams, { ...simOpts, tradeFrom: SEARCH_RULES.holdoutStart })
+        : simulatePortfolio(f.template, f.params, bars, { ...simOpts, tradeFrom: SEARCH_RULES.holdoutStart, alt: altAll, overlay: f.overlay });
       const pass = holdoutPasses(h.stats);
       const wrote = db.prepare('UPDATE search_tests SET holdout = ?, holdout_at = ? WHERE id = ? AND holdout IS NULL')
         .run(JSON.stringify({ ...h.stats, start: h.start, end: h.end, halts: h.halts, passed: pass, equityCurve: h.equityCurve.filter((_, i, a) => i % 5 === 0 || i === a.length - 1) }), now(), f.id);

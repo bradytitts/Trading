@@ -21,6 +21,8 @@ export interface StrategyTemplate {
   exitSignals?(bars: Bar[], p: Record<string, number>, peer?: Bar[], alt?: AltSeries): boolean[];
   /** Needs research data (insider purchases etc.). */
   needsAlt?: boolean;
+  /** Trades on minute bars through its own loop (silverBullet.ts); daily signals are always off. */
+  intraday?: boolean;
   /** If set, the strategy can only trade (and is only backtested on) these symbols. */
   universe?: string[];
   /** Pair strategies need the partner stock's bars. */
@@ -183,6 +185,21 @@ export const TEMPLATES: Record<string, StrategyTemplate> = {
       return c.map((x, i) => m[i] !== null && x > (m[i] as number));
     },
   },
+  silver_bullet: {
+    id: 'silver_bullet',
+    name: 'ICT Silver Bullet (intraday, QQQ/SPY)',
+    description:
+      'ICT 2022 Silver Bullet, long side: between 10 and 11am New York time, QQQ or SPY takes out the morning low (liquidity sweep), then a strong up move breaks the last short-term high and leaves a fair value gap. Limit buy at the gap, stop below the sweep low, target the morning high. Always closed by 3:55pm.',
+    intraday: true,
+    universe: ['QQQ', 'SPY'],
+    params: {
+      timeframe: { min: 1, max: 5, int: true, description: 'Chart minutes per bar (1 or 5)' },
+      minRR: { min: 1, max: 5, int: false, description: 'Target must be at least this many times the risk away' },
+    },
+    signals(bars) {
+      return new Array(bars.length).fill(false);
+    },
+  },
   ict_sweep_fvg: {
     id: 'ict_sweep_fvg',
     name: 'Liquidity sweep + fair value gap (ICT-style)',
@@ -299,6 +316,9 @@ export const TEMPLATES: Record<string, StrategyTemplate> = {
 };
 
 /** Validate and clamp AI-proposed parameters into the allowed ranges. Unknown keys are dropped. */
+/** Templates the daily backtester, AI lab and Backtesting page can use. */
+export const dailyTemplates = () => Object.values(TEMPLATES).filter((t) => !t.intraday);
+
 export function sanitizeParams(templateId: string, raw: Record<string, unknown>): { ok: true; params: Record<string, number>; notes: string[] } | { ok: false; error: string } {
   const t = TEMPLATES[templateId];
   if (!t) return { ok: false, error: `Unknown template ${templateId}` };

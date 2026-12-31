@@ -132,6 +132,15 @@ export class MockData implements MarketData {
   async getSnapshots(symbols: string[]): Promise<Record<string, Snapshot>> {
     return Object.fromEntries(symbols.filter((s) => this.bars[s]).map((s) => [s, { symbol: s, price: this.bars[s].at(-1)!.c, priceTime: new Date().toISOString(), prevClose: null, dayVolume: null, feed: 'iex' }]));
   }
+  intraday: Record<string, Bar[]> = {};
+  async getIntradayBars(symbols: string[], _tf: string, start: Date, end: Date) {
+    const out: Record<string, Bar[]> = {};
+    for (const s of symbols) {
+      const b = (this.intraday[s] ?? []).filter((x) => x.t >= start.toISOString() && x.t <= end.toISOString());
+      if (b.length) out[s] = b;
+    }
+    return out;
+  }
   async getNews(): Promise<NewsItem[]> { return []; }
   async getMostActive() { return []; }
 }

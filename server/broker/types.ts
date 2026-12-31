@@ -156,6 +156,8 @@ export interface MarketData {
   /** asof: date (YYYY-MM-DD) used to identify which company a ticker meant, for delisted symbols. */
   getDailyBars(symbols: string[], start: Date, end?: Date, opts?: { asof?: string }): Promise<Record<string, Bar[]>>;
   getSnapshots(symbols: string[]): Promise<Record<string, Snapshot>>;
+  /** Minute bars (unadjusted for intraday use). feed 'sip' = all exchanges, needs end >= 15 min ago on the free plan; 'realtime' = the live feed. */
+  getIntradayBars(symbols: string[], timeframe: '1Min' | '5Min', start: Date, end: Date, feed: 'sip' | 'realtime'): Promise<Record<string, Bar[]>>;
   getNews(symbols: string[], limit?: number): Promise<NewsItem[]>;
   getMostActive(top?: number): Promise<string[]>;
   readonly realtimeFeed: string;

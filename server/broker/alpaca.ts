@@ -260,6 +260,30 @@ export class AlpacaMarketData implements MarketData {
     return out;
   }
 
+  async getIntradayBars(symbols: string[], timeframe: '1Min' | '5Min', start: Date, end: Date, feed: 'sip' | 'realtime'): Promise<Record<string, Bar[]>> {
+    const out: Record<string, Bar[]> = {};
+    let pageToken: string | undefined;
+    do {
+      const qs = new URLSearchParams({
+        symbols: symbols.join(','),
+        timeframe,
+        start: start.toISOString(),
+        end: end.toISOString(),
+        limit: '10000',
+        adjustment: 'raw',
+        feed: feed === 'sip' ? 'sip' : this.realtimeFeed,
+      });
+      if (pageToken) qs.set('page_token', pageToken);
+      const res = await this.req<{ bars: Record<string, any[]> | null; next_page_token: string | null }>(`/v2/stocks/bars?${qs}`);
+      for (const [sym, bars] of Object.entries(res.bars ?? {})) {
+        (out[sym] ??= []).push(...bars.map((b) => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v })));
+      }
+      pageToken = res.next_page_token ?? undefined;
+      if (pageToken) await new Promise((r) => setTimeout(r, 330)); // stay under the free plan's 200 requests/minute
+    } while (pageToken);
+    return out;
+  }
+
   async getSnapshots(symbols: string[]): Promise<Record<string, Snapshot>> {
     const out: Record<string, Snapshot> = {};
     for (let i = 0; i < symbols.length; i += 100) {

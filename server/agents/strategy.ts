@@ -2,7 +2,7 @@ import { getDb, newId, now, parseJson } from '../db.js';
 import type { Overlay } from '../data/altdata.js';
 import { askJson, type AiBudget } from '../ai/openai.js';
 import type { Mode } from '../config.js';
-import { randomParams, sanitizeParams, TEMPLATES } from '../engine/strategies.js';
+import { randomParams, sanitizeParams, TEMPLATES, dailyTemplates } from '../engine/strategies.js';
 import { post } from './bus.js';
 
 export interface StrategyRow {
@@ -67,7 +67,7 @@ export type Interpretation =
  * It must say what it could not include, and refuse ideas that do not fit, rather than fake them.
  */
 export async function interpretSuggestion(text: string, budget: AiBudget): Promise<{ ok: true; data: Interpretation } | { ok: false; error: string }> {
-  const templates = Object.values(TEMPLATES).map((t) => ({ id: t.id, name: t.name, description: t.description, params: t.params }));
+  const templates = dailyTemplates().map((t) => ({ id: t.id, name: t.name, description: t.description, params: t.params }));
   const ai = await askJson<Record<string, unknown>>(
     `You are the Strategy Agent. A user describes a stock-trading idea in plain English. Translate it into ONE of the provided templates with parameters inside the allowed ranges. The system can only trade long (buy, then sell) on daily price/volume bars of large US stocks, with a stop-loss, a take-profit and a maximum holding time. It CAN compare a stock with a fixed partner stock in the same industry via the pairs_reversion template (use it for statistical arbitrage / pairs trading / relative value ideas, and list the short leg under notIncluded). It CAN trade ICT-style liquidity sweeps, market structure shifts and fair value gaps on daily bars, long side only, via the ict_sweep_fvg template (killzones, Silver Bullet and other intraday timing cannot be included). It CAN buy after company insiders (executives/directors) buy their own stock, via the insider_buy template (SEC Form 4 data). It has NO earnings, news-based, intraday, options, shorting or leverage capability.
 If the core of the idea fits a template, output {"fits":true,"template":id,"name":short name,"interpretation":"one or two plain sentences, for a beginner, saying exactly what the rules will do","notIncluded":["parts of the idea that cannot be implemented"],"params":{...}}.
@@ -106,7 +106,7 @@ export async function proposeStrategies(mode: Mode, cycleId: string, count: numb
     const bt = s.backtest_id ? (getDb().prepare('SELECT out_sample, in_sample FROM backtests WHERE id = ?').get(s.backtest_id) as { out_sample: string; in_sample: string } | undefined) : undefined;
     return { template: s.template, params: s.params, status: s.status, reason: s.status_reason, outOfSample: bt ? parseJson(bt.out_sample, null) : null };
   });
-  const templates = Object.values(TEMPLATES).map((t) => ({ id: t.id, description: t.description, params: t.params }));
+  const templates = dailyTemplates().map((t) => ({ id: t.id, description: t.description, params: t.params }));
   const ai = await askJson<{ proposals: Proposal[] }>(
     'You are the Strategy Agent. Propose long-only daily-bar swing strategies using ONLY the provided templates and parameter ranges. Prefer robust, simple parameter choices over tuned ones; avoid repeating rejected ideas. Output {"proposals":[{"template","name","hypothesis","params":{...}}]}.',
     JSON.stringify({ count, templates, previousStrategies: history }),
@@ -116,7 +116,7 @@ export async function proposeStrategies(mode: Mode, cycleId: string, count: numb
   if (ai.ok && Array.isArray(ai.data?.proposals)) {
     for (const p of ai.data!.proposals.slice(0, count)) proposals.push({ ...p, aiUsed: true });
   }
-  const ids = Object.keys(TEMPLATES);
+  const ids = dailyTemplates().map((t) => t.id);
   while (proposals.length < count) {
     const template = ids[Math.floor(Math.random() * ids.length)];
     proposals.push({ template, params: randomParams(template), hypothesis: `Rule-based variant of ${TEMPLATES[template].name} (AI unavailable: ${ai.error ?? 'n/a'})`, aiUsed: false });
